@@ -161,6 +161,98 @@ func (r *routeImportRepo) GetBuiltinSkillFile(ctx context.Context, id uint, path
 	return nil, repository.ErrNotFound
 }
 
+func TestAdminBuiltinSkillImportRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	auth := router.Group("", func(c *gin.Context) {
+		if c.GetHeader("Authorization") != "admin" {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		c.Set(middleware.ContextKeyUserID, uint(7))
+	})
+	NewModule(NewHandler(appskill.NewService(&routeImportRepo{}))).RegisterAdminRoutes(auth.Group("/admin"))
+
+	// 模拟 Windows 压缩工具产出的技能包：外层目录、反斜杠路径、无目录条目
+	var archive bytes.Buffer
+	zw := zip.NewWriter(&archive)
+	for path, content := range map[string]string{
+		`moss-image-prompt-enhancer\SKILL.md`:        "---\nname: moss-image-prompt-enhancer\ndescription: test\n---\n# body",
+		`moss-image-prompt-enhancer\agents\a.yaml`:   "agent: true",
+		`moss-image-prompt-enhancer\references\b.md`: "layout",
+	} {
+		w, err := zw.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	w, err := mw.CreateFormFile("file", "moss.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(archive.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(method, route, mime string, body io.Reader, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, route, body)
+		req.Header.Set("Authorization", "admin")
+		req.Header.Set("Content-Type", mime)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("%s %s: %d, want %d; %s", method, route, res.Code, want, res.Body.String())
+		}
+		return res
+	}
+
+	const root = "/admin/skills"
+	res := call("POST", root+"/imports", mw.FormDataContentType(), &form, 200)
+	var source struct {
+		Data appskill.ImportDiscovery `json:"data"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &source); err != nil || len(source.Data.Token) != 64 ||
+		strings.Join(source.Data.Paths, ",") != "moss-image-prompt-enhancer" {
+		t.Fatalf("管理员暂存结果异常：%s，%v", res.Body.String(), err)
+	}
+
+	res = call("POST", root+"/imports/preview", "application/json",
+		strings.NewReader(`{"token":"`+source.Data.Token+`","path":"moss-image-prompt-enhancer"}`), 200)
+	var preview struct {
+		Data struct {
+			appskill.ImportTicket
+			Skill SkillResponse `json:"skill"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &preview); err != nil || len(preview.Data.Token) != 64 ||
+		preview.Data.Skill.Scope != domainskill.ScopeBuiltin || preview.Data.Skill.Trigger != "moss-image-prompt-enhancer" {
+		t.Fatalf("管理员预览结果异常：%s，%v", res.Body.String(), err)
+	}
+
+	res = call("POST", root+"/imports/confirm", "application/json",
+		strings.NewReader(`{"token":"`+preview.Data.Token+`"}`), 200)
+	var confirmed struct {
+		Data struct {
+			Skill SkillResponse `json:"skill"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &confirmed); err != nil || confirmed.Data.Skill.Scope != domainskill.ScopeBuiltin {
+		t.Fatalf("管理员确认结果异常：%s，%v", res.Body.String(), err)
+	}
+}
+
 func TestPersonalSkillImportRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

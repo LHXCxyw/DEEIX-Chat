@@ -98,9 +98,13 @@ func indexImportZIP(data []byte, stripWrapper bool, limits importLimits) (map[st
 	fold := cases.Fold()
 	for _, f := range archive.File {
 		mode := f.Mode()
-		isDir := mode.IsDir()
-		name := strings.TrimSuffix(f.Name, "/")
-		if !safeArchivePath(name) || isDir != strings.HasSuffix(f.Name, "/") || (mode.Type() != 0 && mode.Type() != fs.ModeDir) ||
+		// 兼容 Windows 压缩工具：路径可能使用反斜杠，目录条目也可能只有
+		// DOS/Unix 目录属性而不带结尾斜杠，统一按目录处理。
+		normalized := strings.ReplaceAll(f.Name, "\\", "/")
+		normalized = strings.TrimPrefix(normalized, "./")
+		isDir := mode.IsDir() || strings.HasSuffix(normalized, "/")
+		name := strings.TrimSuffix(normalized, "/")
+		if !safeArchivePath(name) || (mode.Type() != 0 && mode.Type() != fs.ModeDir) ||
 			f.Flags&1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate) || (isDir && f.UncompressedSize64 != 0) {
 			return nil, ErrInvalidSkill
 		}
@@ -133,10 +137,21 @@ func indexImportZIP(data []byte, stripWrapper bool, limits importLimits) (map[st
 	return files, nil
 }
 
+// findSkillManifest 返回指定目录下的技能清单文件（SKILL.md 不区分大小写）。
+func findSkillManifest(files map[string]*zip.File, dir string) string {
+	for name := range files {
+		if path.Dir(name) == dir && strings.EqualFold(path.Base(name), "SKILL.md") {
+			return name
+		}
+	}
+	return ""
+}
+
 func importCandidates(files map[string]*zip.File, scope string, exact bool) []string {
 	paths := make([]string, 0)
 	for name := range files {
-		if path.Base(name) != "SKILL.md" {
+		// 技能清单文件名按不区分大小写匹配，兼容 Skill.md / skill.md 等写法
+		if !strings.EqualFold(path.Base(name), "SKILL.md") {
 			continue
 		}
 		dir := path.Dir(name)
@@ -171,8 +186,8 @@ func readImportZIP(ctx context.Context, files map[string]*zip.File, root string,
 		if root != "." && !safeArchivePath(root) {
 			return input, nil, ErrInvalidSkill
 		}
-		main = path.Join(root, "SKILL.md")
-		if files[main] == nil || files[main].UncompressedSize64 > maxResourceBytes {
+		main = findSkillManifest(files, root)
+		if main == "" || files[main].UncompressedSize64 > maxResourceBytes {
 			return input, nil, ErrInvalidSkill
 		}
 	}
@@ -190,7 +205,7 @@ func readImportZIP(ctx context.Context, files map[string]*zip.File, root string,
 					selected = true
 					break
 				}
-				if dir == "." || files[path.Join(dir, "SKILL.md")] != nil {
+				if dir == "." || findSkillManifest(files, dir) != "" {
 					break
 				}
 			}
@@ -287,5 +302,22 @@ func importedMarkdown(data []byte, root string) (WriteInput, error) {
 			}
 		}
 	}
+	// 外部技能包的元数据可能超出平台字段上限（如描述超过 256 字符），
+	// 导入时按上限截断而不是整包拒绝，保证 SKILL.md 合法的技能可用。
+	input.Title = truncateRunes(input.Title, maxSkillTitleLength)
+	input.Trigger = truncateRunes(normalizeTrigger(input.Trigger), maxSkillTriggerLength)
+	input.Description = truncateRunes(input.Description, maxSkillDescriptionLength)
 	return input, nil
+}
+
+// truncateRunes 按字符数截断，避免把多字节字符切断。
+func truncateRunes(value string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max])
 }

@@ -51,6 +51,66 @@ func TestParseImportZIP(t *testing.T) {
 	}
 }
 
+func TestParseImportZIPAcceptsDirectoryEntriesWithoutSlash(t *testing.T) {
+	// 部分 Windows 压缩工具只用 DOS 目录属性表示目录，条目名不带结尾斜杠
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, entry := range []struct {
+		name string
+		dir  bool
+	}{{"wrapper", true}, {"wrapper/agents", true}, {"wrapper/agents/openai.yaml", false}, {"wrapper/SKILL.md", false}} {
+		header := &zip.FileHeader{Name: entry.name, Method: zip.Store, CreatorVersion: 0}
+		if entry.dir {
+			header.ExternalAttrs = 0x10
+		}
+		file, err := w.CreateHeader(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !entry.dir {
+			body := "---\nname: pack\ndescription: test\n---\n# body"
+			if _, err := io.WriteString(file, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	input, files, err := parseImportZIP(context.Background(), buf.Bytes(), "wrapper", false, uploadImportLimits)
+	if err != nil {
+		t.Fatalf("目录条目无斜杠时应可导入：%v", err)
+	}
+	if input.Title != "pack" || len(files) != 1 || files[0].Path != "agents/openai.yaml" {
+		t.Fatalf("导入结果不符：%+v %+v", input, files)
+	}
+}
+
+func TestParseImportZIPNormalizesWindowsPathsAndManifestCase(t *testing.T) {
+	entries := []archiveEntry{
+		{`.\wrapper\Skill.md`, "---\nname: pack\ndescription: test\n---\n# body", 0},
+		{`.\wrapper\agents\openai.yaml`, "openai: true", 0},
+	}
+	input, files, err := parseImportZIP(context.Background(), testZIP(t, entries), "wrapper", false, uploadImportLimits)
+	if err != nil {
+		t.Fatalf("反斜杠路径与小写清单名应可导入：%v", err)
+	}
+	if input.Title != "pack" || len(files) != 1 || files[0].Path != "agents/openai.yaml" {
+		t.Fatalf("导入结果不符：%+v %+v", input, files)
+	}
+}
+
+func TestParseImportZIPTruncatesOversizedMetadata(t *testing.T) {
+	md := "---\nname: " + strings.Repeat("n", 80) + "\ndescription: " + strings.Repeat("d", 300) + "\n---\n# body"
+	input, _, err := parseImportZIP(context.Background(), testZIP(t, []archiveEntry{{"pack/SKILL.md", md, 0}}), "pack", false, uploadImportLimits)
+	if err != nil {
+		t.Fatalf("超长元数据应截断而非拒绝：%v", err)
+	}
+	if len([]rune(input.Title)) != 64 || len([]rune(input.Description)) != 256 {
+		t.Fatalf("元数据未按上限截断：title=%d description=%d", len([]rune(input.Title)), len([]rune(input.Description)))
+	}
+}
+
 func TestParseImportZIPRejectsUnsafeEntries(t *testing.T) {
 	for _, entry := range []archiveEntry{
 		{"../outside", "x", 0}, {"/absolute", "x", 0}, {`C:\absolute`, "x", 0}, {"a//b", "x", 0},
