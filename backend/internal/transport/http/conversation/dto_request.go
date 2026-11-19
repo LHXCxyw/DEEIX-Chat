@@ -10,6 +10,8 @@ type CreateConversationRequest struct {
 	Title     string `json:"title,omitempty" binding:"max=255"`
 	Model     string `json:"model,omitempty" binding:"max=128"`
 	ProjectID string `json:"projectID,omitempty" binding:"omitempty,max=32"`
+	// SystemPrompt 是会话级系统提示词，供新会话创建时直接填写；留空则沿用全局默认。
+	SystemPrompt *string `json:"systemPrompt,omitempty" binding:"omitempty,max=20000"`
 }
 
 // ImportProjectAttachmentRequest 显式授权将只读附件复制到项目工作区。
@@ -119,10 +121,12 @@ type RenameFileRequest struct {
 	FileName string `json:"fileName" binding:"required,max=255"`
 }
 
-// UpdateFileRequest 文件更新请求，file_name 和 rag_opt_out 至少填一个。
+// UpdateFileRequest 文件更新请求，file_name / rag_opt_out / locked 至少填一个。
 type UpdateFileRequest struct {
 	FileName  *string `json:"fileName,omitempty"`
 	RAGOptOut *bool   `json:"ragOptOut,omitempty"`
+	// Locked 文件级锁定：锁定后的文件禁止删除，批量清理时自动跳过。
+	Locked *bool `json:"locked,omitempty"`
 }
 
 // GetFileProcessingStatusesRequest 批量文件处理状态查询请求。
@@ -132,6 +136,11 @@ type GetFileProcessingStatusesRequest struct {
 
 // SubmitFileEmbeddingsRequest 批量提交文件向量化请求。
 type SubmitFileEmbeddingsRequest struct {
+	FileIDs []string `json:"fileIDs" binding:"required,min=1,max=100,dive,required,max=64"`
+}
+
+// GetFileDirectURLsRequest 批量获取媒体文件直链的请求。
+type GetFileDirectURLsRequest struct {
 	FileIDs []string `json:"fileIDs" binding:"required,min=1,max=100,dive,required,max=64"`
 }
 

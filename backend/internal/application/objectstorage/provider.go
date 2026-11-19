@@ -3,10 +3,16 @@ package objectstorage
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/objectstorage"
+)
+
+const (
+	BackendLocal = "local"
+	BackendS3    = "s3"
 )
 
 // ErrProviderNotConfigured 表示对象存储 provider 尚未由组合根注入。
@@ -35,6 +41,7 @@ type runtimeStorageKey struct {
 	backend           string
 	rootDir           string
 	s3Endpoint        string
+	s3PublicBaseURL   string
 	s3Region          string
 	s3Bucket          string
 	s3Prefix          string
@@ -65,16 +72,42 @@ func (p *RuntimeProvider) Open(ctx context.Context) (objectstorage.Store, error)
 	if err != nil {
 		return nil, err
 	}
+	store = NewFallbackStore(store, p.fallbackStores(ctx, cfg))
 	p.cachedKey = key
 	p.cachedStore = store
 	p.cachePresent = true
 	return store, nil
 }
 
+// fallbackStores 构造切换存储后端后的读回退链：当前后端之外，其余已配置的后端都参与读取，
+// 使历史对象在不需要迁移的情况下仍可访问。
+func (p *RuntimeProvider) fallbackStores(ctx context.Context, cfg config.Config) []objectstorage.Store {
+	stores := make([]objectstorage.Store, 0, 2)
+	if !isS3Backend(cfg.StorageBackend) && strings.TrimSpace(cfg.StorageS3Bucket) != "" {
+		s3Cfg := cfg
+		s3Cfg.StorageBackend = BackendS3
+		if store, err := p.factory(ctx, s3Cfg); err == nil {
+			stores = append(stores, store)
+		}
+	}
+	if isS3Backend(cfg.StorageBackend) {
+		localCfg := cfg
+		localCfg.StorageBackend = BackendLocal
+		if store, err := p.factory(ctx, localCfg); err == nil {
+			stores = append(stores, store)
+		}
+	}
+	return stores
+}
+
+func isS3Backend(value string) bool {
+	return strings.EqualFold(strings.TrimSpace(value), BackendS3)
+}
+
 func newRuntimeStorageKey(cfg config.Config) runtimeStorageKey {
 	return runtimeStorageKey{
 		backend: cfg.StorageBackend, rootDir: cfg.StorageRootDir,
-		s3Endpoint: cfg.StorageS3Endpoint, s3Region: cfg.StorageS3Region,
+		s3Endpoint: cfg.StorageS3Endpoint, s3PublicBaseURL: cfg.StorageS3PublicBaseURL, s3Region: cfg.StorageS3Region,
 		s3Bucket: cfg.StorageS3Bucket, s3Prefix: cfg.StorageS3Prefix,
 		s3AccessKeyID: cfg.StorageS3AccessKeyID, s3SecretAccessKey: cfg.StorageS3SecretAccessKey,
 		s3ForcePathStyle: cfg.StorageS3ForcePathStyle,

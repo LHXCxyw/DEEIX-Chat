@@ -40,10 +40,18 @@ func (h *Handler) CreateConversation(c *gin.Context) {
 		return
 	}
 
-	item, err := h.service.CreateConversation(c.Request.Context(), userID, req.Title, req.Model, req.ProjectID)
+	requestedSystemPrompt := ""
+	if req.SystemPrompt != nil {
+		requestedSystemPrompt = *req.SystemPrompt
+	}
+	item, err := h.service.CreateConversation(c.Request.Context(), userID, req.Title, req.Model, req.ProjectID, requestedSystemPrompt)
 	if err != nil {
 		if errors.Is(err, appconversation.ErrConversationProjectNotFound) {
 			response.ErrorFrom(c, http.StatusNotFound, err)
+			return
+		}
+		if errors.Is(err, appconversation.ErrInvalidConversationSystemPrompt) {
+			response.ErrorFrom(c, http.StatusBadRequest, err)
 			return
 		}
 		response.InternalError(c, err)

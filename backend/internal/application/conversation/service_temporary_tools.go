@@ -127,6 +127,7 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 		return output, nil
 	}
 
+	lastToolInput := initialInput
 	output, err := runGenerate(initialInput, false)
 	buildResult := func() temporaryGenerationResult {
 		return temporaryGenerationResult{
@@ -184,6 +185,8 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 			ToolNameMap:       toolRuntime.nameMap,
 			MCPBindings:       toolRuntime.mcpBindings,
 			ToolSchemas:       toolRuntime.schemas,
+			SkillFiles:        skillFileRuntimeForInput(lastToolInput, toolRuntime),
+			SkillInstall:      skillInstallRuntimeForInput(lastToolInput, toolRuntime),
 			Ledger:            ledger,
 			ResultTokenBudget: resultBudget,
 			Ephemeral:         true,
@@ -209,6 +212,7 @@ func (s *Service) runTemporaryGeneration(ctx context.Context, input temporaryGen
 		if err = ensureFollowUpBudget(followUp); err != nil {
 			return buildResult(), err
 		}
+		lastToolInput = followUp
 		output, err = runGenerate(followUp, true)
 		if err != nil {
 			return buildResult(), err

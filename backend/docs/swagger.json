@@ -24310,6 +24310,7 @@
                 "fileID",
                 "fileName",
                 "lastAccessedAt",
+                "locked",
                 "mimeType",
                 "processingErrorCode",
                 "processingErrorMessage",
@@ -24363,6 +24364,9 @@
                     "type": "string",
                     "x-nullable": true,
                     "x-omitempty": false
+                },
+                "locked": {
+                    "type": "boolean"
                 },
                 "mimeType": {
                     "type": "string"
@@ -33233,6 +33237,9 @@
             "properties": {
                 "fileName": {
                     "type": "string"
+                },
+                "locked": {
+                    "type": "boolean"
                 },
                 "ragOptOut": {
                     "type": "boolean"

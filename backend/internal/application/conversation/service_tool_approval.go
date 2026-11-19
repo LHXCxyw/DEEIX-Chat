@@ -162,7 +162,9 @@ func (s *Service) approvalWorkspaceVersion(ctx context.Context, input ExecuteToo
 }
 
 func (s *Service) approveToolExecution(ctx context.Context, input ExecuteToolInput) error {
-	if isProjectWorkspaceQueryTool(input.ToolName) {
+	if isProjectWorkspaceQueryTool(input.ToolName) ||
+		(input.ToolName == readSkillFileToolName && input.MCPConfig == nil) ||
+		(input.ToolName == installSkillToolName && input.MCPConfig == nil) {
 		return nil
 	}
 	mode := input.AgentPermissions.Mode

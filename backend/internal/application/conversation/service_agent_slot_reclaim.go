@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/domain/admission"
 	runtime "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/agentruntime"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/repository"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/background"
@@ -65,7 +66,10 @@ func (s *Service) agentLogger() *zap.Logger {
 
 // ReclaimStaleAgentSlots 回收过期残留：
 //  1. 从未绑定容器的槽位直接释放（无容器需要核对）；
-//  2. 已绑定容器、操作已为 uncertain 且租约过期的，先按可信容器身份核对并删除容器，再释放槽位。
+//  2. 已绑定容器、槽位租约过期且操作不在有效执行中的（running 但操作租约已过期、
+//     uncertain、succeeded / failed / cancelled），先按可信容器身份核对并删除容器，再释放槽位。
+//
+// 进程中断留下的 running 残留与释放失败留下的终态残留都走第 2 条，避免槽位长期占用。
 //
 // 返回释放的未绑定槽位数量与完成容器回收的槽位数量。
 func (s *Service) ReclaimStaleAgentSlots(ctx context.Context) (int, int) {
@@ -101,7 +105,12 @@ func (s *Service) ReclaimStaleAgentSlots(ctx context.Context) (int, int) {
 	now := time.Now().UTC()
 	recovered := 0
 	for _, slot := range slots {
-		if slot.Identity.ID == "" || slot.OperationStatus != "uncertain" || slot.LeaseUntil.After(now) {
+		// 槽位租约与操作租约都已过期，且操作不在有效执行中时才进入容器核对：
+		// 容器不存在或已退出则释放槽位；容器仍在运行则由 RecoverContainer 拒绝并保留。
+		if slot.Identity.ID == "" || slot.LeaseUntil.After(now) {
+			continue
+		}
+		if !admission.ReclaimableCommandSlotStatus(slot.OperationStatus) {
 			continue
 		}
 		if slot.OperationLeaseUntil != nil && slot.OperationLeaseUntil.After(now) {

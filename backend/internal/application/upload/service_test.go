@@ -617,6 +617,13 @@ func (s *uploadTestStore) Materialize(ctx context.Context, key string) (string, 
 	return key, func() {}, nil
 }
 
+func (s *uploadTestStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	_ = ctx
+	_ = key
+	_ = ttl
+	return "", objectstorage.ErrPresignUnsupported
+}
+
 func (s *uploadTestStore) objectCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -665,6 +672,10 @@ func (r *uploadTestRepo) RenameFileObjectByID(context.Context, uint, string, str
 }
 
 func (r *uploadTestRepo) UpdateFileObjectRAGOptOut(context.Context, uint, string, bool) (*domainconversation.FileObject, error) {
+	return nil, nil
+}
+
+func (r *uploadTestRepo) UpdateFileObjectLocked(context.Context, uint, string, bool) (*domainconversation.FileObject, error) {
 	return nil, nil
 }
 
@@ -837,3 +848,56 @@ func cloneQuota(q domainconversation.StorageQuota) *domainconversation.StorageQu
 
 var _ repository.UploadRepository = (*uploadTestRepo)(nil)
 var _ objectstorage.Store = (*uploadTestStore)(nil)
+
+// presignCountingStore 记录签发次数，用于验证同一自然日内复用同一地址。
+type presignCountingStore struct {
+	*uploadTestStore
+	mu      sync.Mutex
+	calls   int
+	lastTTL time.Duration
+}
+
+func (s *presignCountingStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	_ = ctx
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	s.lastTTL = ttl
+	return "https://cdn.example.com/" + key + "?X-Amz-Signature=stable", nil
+}
+
+func TestDirectFileURLsSkippedWhenNotS3(t *testing.T) {
+	repo := newUploadTestRepo()
+	store := newUploadTestStore()
+	service := newUploadTestService(repo, store)
+	if _, err := service.UploadFile(t.Context(), uploadTestInput("notes.md", "content")); err != nil {
+		t.Fatalf("UploadFile() error = %v", err)
+	}
+	fileID := repo.files[0].FileID
+
+	if urls := service.DirectFileURLs(t.Context(), 1, fileID); urls.ContentURL != "" || urls.ThumbnailURL != "" {
+		t.Fatalf("DirectFileURLs() = %#v, want empty under local backend", urls)
+	}
+}
+
+func TestDirectFileURLsStableWithinDay(t *testing.T) {
+	store := &presignCountingStore{uploadTestStore: newUploadTestStore()}
+	service := NewServiceWithRuntime(config.NewRuntime(config.Config{
+		StorageBackend:         "s3",
+		StorageS3Endpoint:      "https://cdn.example.com",
+		StorageS3PublicBaseURL: "https://cdn.example.com",
+	}), nil, nil, Hooks{}, ErrorSet{}, "")
+	service.SetObjectStoreProvider(uploadTestStoreProvider{store: store.uploadTestStore})
+
+	first := service.cachedPresign(t.Context(), store, "user_1/2026/11/file_1_image.png", "content")
+	second := service.cachedPresign(t.Context(), store, "user_1/2026/11/file_1_image.png", "content")
+	if first == "" || first != second {
+		t.Fatalf("cachedPresign() = %q / %q, want identical non-empty urls", first, second)
+	}
+	if store.calls != 1 {
+		t.Fatalf("presign calls = %d, want 1", store.calls)
+	}
+	if store.lastTTL <= 0 || store.lastTTL > 48*time.Hour {
+		t.Fatalf("presign ttl = %v, want within (0, 48h]", store.lastTTL)
+	}
+}

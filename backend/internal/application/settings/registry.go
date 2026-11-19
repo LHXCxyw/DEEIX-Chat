@@ -193,6 +193,27 @@ var settingSpecs = []settingSpec{
 	{Namespace: "storage", Key: "max_message_files", ValueType: "int", Default: "10", Description: "单消息附件数",
 		Validate: intRange(1, 50), Apply: applyField(func(c *config.Config) *int { return &c.MaxMessageFiles }, toInt)},
 
+	// 存储后端：留空表示沿用部署配置（env/YAML）。显式设置后即时生效，
+	// 历史对象通过读回退继续可访问，但新对象只写入当前后端。
+	{Namespace: "storage", Key: "backend", ValueType: "string", Default: "inherit", Description: "对象存储后端：local 本地磁盘 / s3 兼容对象存储；inherit 表示沿用部署配置",
+		Validate: optionalOneOf("inherit", "local", "s3"), Apply: applyStorageBackend},
+	{Namespace: "storage", Key: "s3_endpoint", ValueType: "string", Default: "", Description: "S3 兼容服务 endpoint；留空则沿用部署配置",
+		Validate: optionalHTTPURL(), Apply: applyOptionalText(func(c *config.Config) *string { return &c.StorageS3Endpoint })},
+	{Namespace: "storage", Key: "s3_public_base_url", ValueType: "string", Default: "", Description: "签发媒体直链使用的对外地址（如边缘加速域名）；留空则沿用部署配置或 endpoint",
+		Validate: optionalHTTPURL(), Apply: applyOptionalText(func(c *config.Config) *string { return &c.StorageS3PublicBaseURL })},
+	{Namespace: "storage", Key: "s3_region", ValueType: "string", Default: "", Description: "S3 region；留空则沿用部署配置",
+		Validate: maxLength(64), Apply: applyOptionalText(func(c *config.Config) *string { return &c.StorageS3Region })},
+	{Namespace: "storage", Key: "s3_bucket", ValueType: "string", Default: "", Description: "S3 bucket；留空则沿用部署配置",
+		Validate: maxLength(255), Apply: applyOptionalText(func(c *config.Config) *string { return &c.StorageS3Bucket })},
+	{Namespace: "storage", Key: "s3_prefix", ValueType: "string", Default: "", Description: "S3 对象前缀；留空则沿用部署配置",
+		Validate: maxLength(512), Apply: applyOptionalText(func(c *config.Config) *string { return &c.StorageS3Prefix })},
+	{Namespace: "storage", Key: "s3_access_key_id", ValueType: "string", Default: "", Description: "S3 Access Key ID；留空则沿用部署配置",
+		Validate: maxLength(256), Apply: applyOptionalText(func(c *config.Config) *string { return &c.StorageS3AccessKeyID })},
+	{Namespace: "storage", Key: "s3_secret_access_key", ValueType: "string", Default: "", Description: "S3 Secret Access Key；留空则沿用部署配置", Sensitive: true,
+		Validate: maxLength(512), Apply: applyOptionalText(func(c *config.Config) *string { return &c.StorageS3SecretAccessKey })},
+	{Namespace: "storage", Key: "s3_force_path_style", ValueType: "bool", Default: "inherit", Description: "S3 是否使用 path-style 访问；inherit 表示沿用部署配置。自定义域名或加速域名通常必须开启",
+		Validate: optionalOneOf("inherit", "true", "false"), Apply: applyOptionalBool(func(c *config.Config) *bool { return &c.StorageS3ForcePathStyle })},
+
 	// 文件处理配置
 	{Namespace: "file", Key: "image_max_dimension", ValueType: "int", Default: "1024", Description: "图片发送前缩放最大边长(px)，0=不缩放",
 		Validate: intRange(0, 8192), Apply: applyField(func(c *config.Config) *int { return &c.ImageMaxDimension }, toInt)},

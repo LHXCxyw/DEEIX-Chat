@@ -5,10 +5,10 @@ import "time"
 // Conversation 记录用户的对话会话元数据。
 type Conversation struct {
 	BaseModel
-	UserID                uint       `gorm:"not null;index:idx_chat_conversations_user_id;comment:用户ID"`
-	ProjectID             *uint      `gorm:"index:idx_chat_conversations_project_id;comment:项目分组ID"`
-	PublicID              string     `gorm:"size:32;not null;default:'';index:idx_chat_conversations_public_id;comment:公开会话ID"`
-	Title                 string     `gorm:"size:255;not null;default:'';comment:会话标题"`
+	UserID    uint   `gorm:"not null;index:idx_chat_conversations_user_id;comment:用户ID"`
+	ProjectID *uint  `gorm:"index:idx_chat_conversations_project_id;comment:项目分组ID"`
+	PublicID  string `gorm:"size:32;not null;default:'';index:idx_chat_conversations_public_id;comment:公开会话ID"`
+	Title     string `gorm:"size:255;not null;default:'';comment:会话标题"`
 	// SystemPrompt 是会话级系统提示词快照，创建会话时继承全局默认值；空值回退到全局默认。
 	SystemPrompt          string     `gorm:"type:text;not null;default:'';comment:会话级系统提示词"`
 	LabelsJSON            string     `gorm:"type:text;not null;default:'[]';comment:会话标签JSON"`
@@ -239,6 +239,7 @@ type FileObject struct {
 	ProcessingStartedAt    *time.Time `gorm:"comment:处理开始时间"`
 	ProcessingCompletedAt  *time.Time `gorm:"comment:处理完成时间"`
 	RAGOptOut              bool       `gorm:"not null;default:false;comment:用户是否关闭此文件的RAG检索"`
+	Locked                 bool       `gorm:"not null;default:false;comment:文件是否锁定（锁定后禁止删除，批量清理时自动跳过）"`
 }
 
 // TableName 指定表名。

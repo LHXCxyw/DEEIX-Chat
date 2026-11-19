@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/textproto"
 	"strings"
-	"time"
 
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/filetype"
 	portllm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
@@ -172,17 +171,12 @@ func (c *Client) postOpenAIImageJSONStream(
 	outputFormat string,
 	onEvent func(portllm.GenerateStreamEvent) error,
 ) (*portllm.GenerateOutput, error) {
-	firstByteCtx, firstByteCancel := context.WithCancel(ctx)
-	defer firstByteCancel()
-
-	readTimeout := resolveReadTimeout(route.ReadTimeoutMS)
-	firstByteTimer := time.AfterFunc(readTimeout, func() {
-		firstByteCancel()
-	})
+	firstByteCtx, firstByteGuard := newFirstByteGuard(ctx, resolveReadTimeout(route.ReadTimeoutMS))
+	defer firstByteGuard.release()
 
 	req, err := http.NewRequestWithContext(firstByteCtx, http.MethodPost, requestURL, bytes.NewReader(payload))
 	if err != nil {
-		firstByteTimer.Stop()
+		firstByteGuard.stop()
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -192,11 +186,12 @@ func (c *Client) postOpenAIImageJSONStream(
 	}
 	setOpenRouterAttributionHeaders(req, route)
 	setAdditionalHeaders(req, route.HeadersJSON)
+	disableStreamCompression(req)
 
 	resp, err := c.doRouteRequest(route, req)
-	firstByteTimer.Stop()
+	firstByteGuard.stop()
 	if err != nil {
-		return nil, err
+		return nil, firstByteGuard.wrap(err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
@@ -220,6 +215,8 @@ func (c *Client) postOpenAIImageJSONStream(
 	idleReader := newIdleTimeoutReader(resp.Body, idleTimeout)
 	streamBody := newUpstreamBodyRecorder(idleReader)
 	if err = consumeOpenAIImageStream(streamBody, outputFormat, result, onEvent); err != nil {
+		err = appendStreamDiagnostics(err, resp)
+		logStreamFailure("openai_image_generations", err)
 		return nil, attachStreamUpstreamDebug(err, upstreamDebugSnapshot(req, debugPayload, resp, streamErrorBody(streamBody, err)))
 	}
 	return result, nil
@@ -288,17 +285,12 @@ func (c *Client) generateOpenAIImageEditsStream(
 		return nil, err
 	}
 
-	firstByteCtx, firstByteCancel := context.WithCancel(ctx)
-	defer firstByteCancel()
-
-	readTimeout := resolveReadTimeout(route.ReadTimeoutMS)
-	firstByteTimer := time.AfterFunc(readTimeout, func() {
-		firstByteCancel()
-	})
+	firstByteCtx, firstByteGuard := newFirstByteGuard(ctx, resolveReadTimeout(route.ReadTimeoutMS))
+	defer firstByteGuard.release()
 
 	req, err := http.NewRequestWithContext(firstByteCtx, http.MethodPost, requestURL, bytes.NewReader(payload))
 	if err != nil {
-		firstByteTimer.Stop()
+		firstByteGuard.stop()
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
@@ -308,11 +300,12 @@ func (c *Client) generateOpenAIImageEditsStream(
 	}
 	setOpenRouterAttributionHeaders(req, route)
 	setAdditionalHeaders(req, route.HeadersJSON)
+	disableStreamCompression(req)
 
 	resp, err := c.doRouteRequest(route, req)
-	firstByteTimer.Stop()
+	firstByteGuard.stop()
 	if err != nil {
-		return nil, err
+		return nil, firstByteGuard.wrap(err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
@@ -337,6 +330,8 @@ func (c *Client) generateOpenAIImageEditsStream(
 	idleReader := newIdleTimeoutReader(resp.Body, idleTimeout)
 	streamBody := newUpstreamBodyRecorder(idleReader)
 	if err = consumeOpenAIImageStream(streamBody, outputFormat, result, onEvent); err != nil {
+		err = appendStreamDiagnostics(err, resp)
+		logStreamFailure("openai_image_edits", err)
 		return nil, attachStreamUpstreamDebug(err, upstreamDebugSnapshot(req, debugBody, resp, streamErrorBody(streamBody, err)))
 	}
 	return result, nil

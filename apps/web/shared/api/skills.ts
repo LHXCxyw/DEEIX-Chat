@@ -1,4 +1,4 @@
-import { authedRequest } from "@/shared/api/authed-client";
+import { authedFetch, authedRequest } from "@/shared/api/authed-client";
 import { pathParam } from "@/shared/api/http-client";
 import type { PagePayload } from "@/shared/api/common-types";
 import type {
@@ -11,6 +11,53 @@ import type {
   SkillSummaryPage,
   WriteSkillRequest,
 } from "@/shared/api/skills-types";
+
+export type SkillImportStart = {
+  token: string;
+  expiresAt: string;
+  paths: string[];
+  refs?: string[];
+  githubSha?: string;
+  source?: string;
+};
+
+export type SkillImportPreview = {
+  token: string;
+  expiresAt: string;
+  githubSha?: string;
+  source?: string;
+  path: string;
+  skill: SkillDTO;
+  files: Array<{ path: string; sizeBytes: number }>;
+  warnings?: string[];
+};
+
+export type SkillFile = { path: string; sizeBytes: number };
+
+export async function startMySkillImportFromZip(accessToken: string, file: File): Promise<SkillImportStart> {
+  const body = new FormData();
+  body.append("file", file);
+  return authedRequest<SkillImportStart>("/api/v1/skills/mine/imports", { method: "POST", accessToken, body }, true);
+}
+
+export async function previewMySkillImport(accessToken: string, token: string, path: string): Promise<SkillImportPreview> {
+  return authedRequest<SkillImportPreview>("/api/v1/skills/mine/imports/preview", { method: "POST", accessToken, body: { token, path } }, true);
+}
+
+export async function confirmMySkillImport(accessToken: string, token: string): Promise<SkillData> {
+  return authedRequest<SkillData>("/api/v1/skills/mine/imports/confirm", { method: "POST", accessToken, body: { token } }, true);
+}
+
+export async function listMySkillFiles(accessToken: string, id: number): Promise<SkillFile[]> {
+  const result = await authedRequest<{ files: SkillFile[] }>(`/api/v1/skills/mine/${pathParam(id)}/files`, { accessToken }, true);
+  return result.files ?? [];
+}
+
+export async function downloadMySkillFile(accessToken: string, id: number, path: string): Promise<Blob> {
+  const query = new URLSearchParams({ path });
+  const response = await authedFetch(`/api/v1/skills/mine/${pathParam(id)}/files/download?${query}`, { accessToken, method: "GET" }, true);
+  return response.blob();
+}
 
 type SkillListOptions = {
   ids?: number[];
@@ -112,6 +159,25 @@ export async function listAdminSkills(
 
 export async function createAdminSkill(accessToken: string, payload: WriteSkillRequest): Promise<SkillData> {
   return authedRequest<SkillData>("/api/v1/admin/skills", { method: "POST", accessToken, body: payload }, true);
+}
+
+export async function startAdminSkillImportFromZip(accessToken: string, file: File): Promise<SkillImportStart> {
+  const body = new FormData();
+  body.append("file", file);
+  return authedRequest<SkillImportStart>("/api/v1/admin/skills/imports", { method: "POST", accessToken, body }, true);
+}
+
+export async function previewAdminSkillImport(accessToken: string, token: string, path: string): Promise<SkillImportPreview> {
+  return authedRequest<SkillImportPreview>("/api/v1/admin/skills/imports/preview", { method: "POST", accessToken, body: { token, path } }, true);
+}
+
+export async function confirmAdminSkillImport(accessToken: string, token: string): Promise<SkillData> {
+  return authedRequest<SkillData>("/api/v1/admin/skills/imports/confirm", { method: "POST", accessToken, body: { token } }, true);
+}
+
+export async function listAdminSkillFiles(accessToken: string, id: number): Promise<SkillFile[]> {
+  const result = await authedRequest<{ files: SkillFile[] }>(`/api/v1/admin/skills/${pathParam(id)}/files`, { accessToken }, true);
+  return result.files ?? [];
 }
 
 export async function updateAdminSkill(

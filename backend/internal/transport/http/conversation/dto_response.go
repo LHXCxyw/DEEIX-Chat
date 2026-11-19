@@ -17,11 +17,11 @@ import (
 
 // ConversationResponse 对外会话响应 DTO。
 type ConversationResponse struct {
-	PublicID        string     `json:"publicID"`
-	UserID          uint       `json:"userID"`
-	ProjectID       string     `json:"projectID"`
-	ProjectName     string     `json:"projectName"`
-	Title           string     `json:"title"`
+	PublicID    string `json:"publicID"`
+	UserID      uint   `json:"userID"`
+	ProjectID   string `json:"projectID"`
+	ProjectName string `json:"projectName"`
+	Title       string `json:"title"`
 	// SystemPrompt 是会话级系统提示词快照；空串表示当前跟随全局默认。
 	SystemPrompt    string     `json:"systemPrompt"`
 	LabelsJSON      string     `json:"labelsJSON"`
@@ -501,12 +501,18 @@ type FileObjectResponse struct {
 	EmbedError             string     `json:"embedError"`
 	ChunkCount             int        `json:"chunkCount"`
 	RAGOptOut              bool       `json:"ragOptOut"`
+	Locked                 bool       `json:"locked"`
 	CanVectorize           bool       `json:"canVectorize"`
 	VectorizationReason    string     `json:"vectorizationReason"`
 	LastAccessedAt         *time.Time `json:"lastAccessedAt" extensions:"x-nullable,!x-omitempty"`
 	ExpiresAt              *time.Time `json:"expiresAt" extensions:"x-nullable,!x-omitempty"`
 	CreatedAt              time.Time  `json:"createdAt"`
 	UpdatedAt              time.Time  `json:"updatedAt"`
+}
+
+// GetFileDirectURLsResponse 是媒体文件直链的批量查询结果，键为文件 ID。
+type GetFileDirectURLsResponse struct {
+	Items map[string]appupload.DirectFileURLs `json:"items"`
 }
 
 func toFileObjectResponse(item *model.FileObject, capability appembedding.FileVectorizationCapability) FileObjectResponse {
@@ -529,6 +535,7 @@ func toFileObjectResponse(item *model.FileObject, capability appembedding.FileVe
 		EmbedError:             item.EmbedError,
 		ChunkCount:             item.ChunkCount,
 		RAGOptOut:              item.RAGOptOut,
+		Locked:                 item.Locked,
 		CanVectorize:           capability.CanVectorize,
 		VectorizationReason:    capability.Reason,
 		LastAccessedAt:         item.LastAccessedAt,

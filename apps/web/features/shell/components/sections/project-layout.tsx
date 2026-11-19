@@ -20,6 +20,7 @@ import { MobileHeaderActionProvider } from "@/features/shell/context/mobile-head
 import { AppearancePreferencesSync } from "@/features/settings";
 import { UserLocaleSync } from "@/i18n/user-locale-sync";
 import { FeatureGate } from "@/shared/capabilities";
+import { scheduleForcedNavigation } from "@/shared/lib/force-navigation";
 
 const AnnouncementDialogHost = dynamic(
   () => import("@/features/announcements").then((mod) => mod.AnnouncementDialogHost),
@@ -64,6 +65,8 @@ function ProjectLayoutShell({
       return;
     }
     router.push("/chat");
+    // 当前页面加载未完成时路由可能迟迟不提交，超时后整页强制跳转
+    scheduleForcedNavigation("/chat");
   }, [pathname, requestNewConversation, router]);
 
   return (

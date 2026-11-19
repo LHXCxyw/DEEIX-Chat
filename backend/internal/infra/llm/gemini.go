@@ -26,7 +26,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/pkg/textutil"
 
@@ -1259,22 +1258,20 @@ func (c *Client) generateGeminiStream(
 		return nil, err
 	}
 
-	firstByteCtx, firstByteCancel := context.WithCancel(ctx)
-	defer firstByteCancel()
-
-	firstByteTimer := time.AfterFunc(resolveReadTimeout(route.ReadTimeoutMS), firstByteCancel)
-	defer firstByteTimer.Stop()
+	firstByteCtx, firstByteGuard := newFirstByteGuard(ctx, resolveReadTimeout(route.ReadTimeoutMS))
+	defer firstByteGuard.release()
 
 	req, err := c.newGeminiRequest(firstByteCtx, http.MethodPost, requestURL, bytes.NewReader(payload), route, &input)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
+	disableStreamCompression(req)
 
 	resp, err := c.doRouteGenerationRequest(route, req)
-	firstByteTimer.Stop()
+	firstByteGuard.stop()
 	if err != nil {
-		return nil, err
+		return nil, firstByteGuard.wrap(err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
@@ -1290,6 +1287,8 @@ func (c *Client) generateGeminiStream(
 	idleReader := newIdleTimeoutReader(resp.Body, resolveStreamIdleTimeout(route.StreamIdleTimeoutMS))
 	streamBody := newUpstreamBodyRecorder(idleReader)
 	if err = consumeGeminiStream(streamBody, result, onEvent); err != nil {
+		err = appendStreamDiagnostics(err, resp)
+		logStreamFailure("google_generate_content", err)
 		return nil, portllm.MarkRequestAccepted(attachStreamUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, streamErrorBody(streamBody, err))))
 	}
 	return result, nil

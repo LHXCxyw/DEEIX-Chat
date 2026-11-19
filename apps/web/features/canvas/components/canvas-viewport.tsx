@@ -241,6 +241,9 @@ export function CanvasViewport({
   onPreviewAsset,
   onAttachAsset,
   onDownloadNode,
+  onPreviewReferenceNode,
+  onDownloadReferenceNode,
+  onShowNodeMetadata,
   onEditReferenceNode,
   onUpscaleAsset,
   onExtractFrame,
@@ -322,6 +325,10 @@ export function CanvasViewport({
   // 对话框添加素材：同步创建/复用素材节点并连线
   onAttachAsset: (nodeID: string, reference: CanvasNodeReference, kind: CanvasPromptAssetKind, previewURL?: string) => void;
   onDownloadNode: (node: OutputGraphNode) => void;
+  // 生成结果脱线而来的图片素材：放大 / 下载 / 元数据
+  onPreviewReferenceNode: (node: ImageGraphNode) => void;
+  onDownloadReferenceNode: (node: ImageGraphNode) => void;
+  onShowNodeMetadata: (node: ImageGraphNode) => void;
   onEditNode: (node: OutputGraphNode) => void;
   onEditReferenceNode: (node: ImageGraphNode | OutputGraphNode, mode?: "inpaint" | "crop" | "outpaint") => void;
   // 素材悬浮工具栏：超清（2K/4K）、视频截帧、分离音频
@@ -626,6 +633,15 @@ export function CanvasViewport({
   }, []);
 
   const selectedSet = React.useMemo(() => new Set(selectedNodeIDs), [selectedNodeIDs]);
+  // 连线高亮的作用节点：任意类型节点被选中，或该素材节点正在被操作（工具栏打开）。
+  // 素材节点点击后会立即弹出工具栏，命中这里即保证点素材同样高亮相连线条。
+  const highlightNodeIDs = React.useMemo(() => {
+    const ids = new Set(selectedNodeIDs);
+    if (assetToolbarNodeID) {
+      ids.add(assetToolbarNodeID);
+    }
+    return ids;
+  }, [assetToolbarNodeID, selectedNodeIDs]);
 
   const toCanvasPoint = React.useCallback((clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -823,8 +839,9 @@ export function CanvasViewport({
     const tolerance = MAGNET_RADIUS / scale;
     let best: { anchor: MagnetAnchor; distance: number; centerDistance: number } | null = null;
     for (const node of nodesRef.current) {
-      // 输出节点已吸收进生成节点卡片，锁定节点不参与连线
-      if (node.kind === "output" || node.locked) {
+      // 输出节点已吸收进生成节点卡片；锁定节点仍参与连线：锁定只禁止移动/删除，
+      // 素材需要继续作为参考接入其他节点，否则无法在文件列表里安全地批量清理。
+      if (node.kind === "output") {
         continue;
       }
       const size = graphNodeSizeOf(node);
@@ -1475,6 +1492,7 @@ export function CanvasViewport({
   const visibleNodeIDs = React.useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes]);
 
   // 图连线：贝塞尔曲线 + 生成中流动动画
+  // 与选中节点相连的连线标记为 related，并排到数组末尾：同一 SVG 内后绘制即压在其他连线之上。
   const connectionLines = React.useMemo(() => {
     const nodeByID = new Map(presentableNodes.map((node) => [node.id, node]));
     const generatingNodeIDs = new Set(
@@ -1482,7 +1500,7 @@ export function CanvasViewport({
         .filter((node) => node.kind === "generate" && (node.runStatus === "pending" || node.runStatus === "streaming"))
         .map((node) => node.id),
     );
-    return displayEdges.flatMap((edge) => {
+    const lines = displayEdges.flatMap((edge) => {
       const from = nodeByID.get(edge.fromNodeID);
       const to = nodeByID.get(edge.toNodeID);
       if (!from || !to || (!visibleNodeIDs.has(from.id) && !visibleNodeIDs.has(to.id))) {
@@ -1502,9 +1520,11 @@ export function CanvasViewport({
         fromPoint,
         toPoint,
         active: generatingNodeIDs.has(from.id),
+        related: highlightNodeIDs.has(from.id) || highlightNodeIDs.has(to.id),
       }];
     });
-  }, [displayEdges, presentableNodes, visibleNodeIDs]);
+    return [...lines.filter((line) => !line.related), ...lines.filter((line) => line.related)];
+  }, [displayEdges, highlightNodeIDs, presentableNodes, visibleNodeIDs]);
 
   // 删除按钮跟随指针命中连线：按需读取最新连线，避免把 hover 计算塞进渲染依赖
   const connectionLinesRef = React.useRef(connectionLines);
@@ -2060,6 +2080,9 @@ export function CanvasViewport({
     onPreviewNode,
     onPreviewResult,
     onDownloadNode,
+    onPreviewReferenceNode,
+    onDownloadReferenceNode,
+    onShowNodeMetadata,
     onEditNode: (node) => beginInlineEdit(node, "inpaint"),
     onEditReferenceNode,
     onOpenAssetToolbar: (node) => setAssetToolbarNodeID(node.id),
@@ -2079,7 +2102,7 @@ export function CanvasViewport({
     canRedo,
     onUseAsReference,
     uploadReferenceFile,
-  }), [beginInlineEdit, canRedo, canUndo, handleAttachTimelineSource, handleRemoveTimelineSegment, handleSplitTimelineAt, handleSplitTimelineSegment, onCancelNode, onDownloadNode, onEditReferenceNode, onEnsureNodePreview, onExportTimeline, onPreviewNode, onPreviewResult, onRedo, onRemoveNode, onRequeryNode, onRequeryOutputNode, onRetryOutputSave, onRunNode, onSelectedDecorationIDsChange, onSelectedEdgeIDsChange, onSelectedNodeIDsChange, onUndo, onUpdateNode, onUseAsReference, uploadReferenceFile]);
+  }), [beginInlineEdit, canRedo, canUndo, handleAttachTimelineSource, handleRemoveTimelineSegment, handleSplitTimelineAt, handleSplitTimelineSegment, onCancelNode, onDownloadNode, onDownloadReferenceNode, onEditReferenceNode, onEnsureNodePreview, onExportTimeline, onPreviewNode, onPreviewReferenceNode, onPreviewResult, onRedo, onRemoveNode, onRequeryNode, onRequeryOutputNode, onRetryOutputSave, onRunNode, onSelectedDecorationIDsChange, onSelectedEdgeIDsChange, onSelectedNodeIDsChange, onShowNodeMetadata, onUndo, onUpdateNode, onUseAsReference, uploadReferenceFile]);
 
   // 原生文本选择由 mousedown 默认行为启动。在非交互内容上阻止它，
   // 拖动画布 / 节点 / 装饰时就不会选中节点内文本；
@@ -2283,7 +2306,7 @@ export function CanvasViewport({
           className="pointer-events-none absolute overflow-visible"
           style={{ left: 0, top: 0, width: 1, height: 1 }}
         >
-          {connectionLines.map((line) => (
+          {connectionLines.filter((line) => !line.related).map((line) => (
             <path
               key={line.id}
               d={line.path}
@@ -2383,6 +2406,27 @@ export function CanvasViewport({
             />
           </motion.div>
         ))}
+
+        {/* 关联连线置顶层：绘制在普通节点之上，避免被非关联节点卡片遮挡 */}
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute overflow-visible"
+          style={{ left: 0, top: 0, width: 1, height: 1, zIndex: 20 }}
+        >
+          {connectionLines.filter((line) => line.related).map((line) => (
+            <path
+              key={`related-${line.id}`}
+              d={line.path}
+              fill="none"
+              strokeWidth={2.5}
+              stroke="var(--primary)"
+              strokeDasharray={line.active ? "6 6" : undefined}
+              className={line.active ? "animate-pulse" : undefined}
+              opacity={1}
+              style={{ filter: "drop-shadow(0 0 4px color-mix(in oklab, var(--primary) 45%, transparent))" }}
+            />
+          ))}
+        </svg>
 
         {/* 连线拖拽：吸附到附近节点时，连接点直接跟随指针显示 */}
         {connectionDrag && connectionTarget ? (

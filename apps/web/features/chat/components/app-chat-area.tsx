@@ -22,6 +22,7 @@ import { ChatUIBlockPanel } from "@/features/chat/components/sections/chat-ui-bl
 import { ChatEmptyState } from "@/features/chat/components/sections/chat-empty";
 import { ChatToolApprovals } from "@/features/chat/components/sections/chat-tool-approvals";
 import { ChatInput } from "@/features/chat/components/sections/chat-input";
+import { NewConversationSystemPrompt } from "@/features/chat/components/sections/new-conversation-system-prompt";
 import {
   ChatProjectWorkspace,
   collectProjectFileChanges,
@@ -1184,6 +1185,11 @@ export function AppChatArea() {
             ) : undefined}
             contentWidthClassName={chatContentWidthClassName}
           >
+            {!conversationID && !temporaryMode ? (
+              <div className="mb-2 flex justify-center">
+                <NewConversationSystemPrompt />
+              </div>
+            ) : null}
             <ChatInput {...chatInputProps} />
           </ChatEmptyState>
         </div>

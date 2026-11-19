@@ -22,6 +22,8 @@ import (
 // ExecuteToolInput 定义工具执行入参。
 type ExecuteToolInput struct {
 	browserSnapshot  *projectBrowserSnapshot
+	skillFiles       *skillFileRuntime
+	skillInstall     *skillInstallRuntime
 	ToolCallID       string
 	AgentPermissions AgentPermissions
 	WorkspaceID      uint
@@ -346,6 +348,12 @@ func (s *Service) executeToolCall(ctx context.Context, input ExecuteToolInput) (
 	toolName := strings.TrimSpace(input.ToolName)
 	if toolName == "" {
 		return "", fmt.Errorf("tool name is required")
+	}
+	if toolName == readSkillFileToolName && input.MCPConfig == nil {
+		return s.executeReadSkillFile(ctx, input)
+	}
+	if toolName == installSkillToolName && input.MCPConfig == nil {
+		return s.executeInstallSkill(ctx, input)
 	}
 	if toolName == "project_browser_run" {
 		return s.executeProjectBrowser(ctx, input)

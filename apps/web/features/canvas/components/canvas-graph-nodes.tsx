@@ -11,6 +11,7 @@ import {
   ImageOff,
   ImagePlus,
   Images,
+  Info,
   Maximize2,
   Paintbrush,
   Repeat2,
@@ -67,6 +68,10 @@ export type GraphNodeActionHandlers = {
   // 合并节点的结果预览：图像与视频统一入口
   onPreviewResult: (node: OutputGraphNode) => void;
   onDownloadNode: (node: OutputGraphNode) => void;
+  // 由生成结果脱线而来的图片素材：支持与生成节点一致的放大 / 下载 / 编辑 / 元数据操作
+  onPreviewReferenceNode: (node: ImageGraphNode) => void;
+  onDownloadReferenceNode: (node: ImageGraphNode) => void;
+  onShowNodeMetadata: (node: ImageGraphNode) => void;
   onEditNode: (node: OutputGraphNode) => void;
   onEditReferenceNode: (node: ImageGraphNode, mode?: "inpaint" | "crop" | "outpaint") => void;
   // 点击素材节点 / 视频结果：打开素材悬浮工具栏（模型选择 + 各类操作）
@@ -271,6 +276,9 @@ function ImageGraphNodeView({
           : null,
         uploading: false,
         previewURL: uploaded?.previewURL,
+        // 更换图片后旧宽高比失效，等待新图加载重新测量
+        imageWidth: undefined,
+        imageHeight: undefined,
       });
     },
     [handlers, node.id, t],
@@ -290,6 +298,8 @@ function ImageGraphNodeView({
         previewLoading: !payload.previewURL,
         previewFailed: false,
         uploading: false,
+        imageWidth: undefined,
+        imageHeight: undefined,
       });
     },
     [handlers, node.id],
@@ -379,6 +389,17 @@ function ImageGraphNodeView({
                 className="size-full object-contain"
                 draggable
                 data-canvas-image-drop
+                onLoad={(event) => {
+                  // 记录原图尺寸，节点按图片宽高比自适应（仅受最大尺寸限制）
+                  const image = event.currentTarget;
+                  if (image.naturalWidth <= 0 || image.naturalHeight <= 0) {
+                    return;
+                  }
+                  if (node.imageWidth === image.naturalWidth && node.imageHeight === image.naturalHeight) {
+                    return;
+                  }
+                  handlers.onUpdateNode(node.id, { imageWidth: image.naturalWidth, imageHeight: image.naturalHeight });
+                }}
                 onDragStart={(event) => {
                   // 作为跨节点拖拽源：携带参考图元数据供其他节点接收
                   event.dataTransfer.setData(CANVAS_IMAGE_DRAG_MIME, JSON.stringify({
@@ -406,6 +427,23 @@ function ImageGraphNodeView({
                 )}
               </div>
             )}
+            {/* 素材悬停操作：放大 / 下载 / 编辑；生成结果脱线的图片额外提供生成参数 */}
+            <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover/ref:opacity-100">
+              <OutputActionButton label={t("nodePreviewTitle")} onClick={() => handlers.onPreviewReferenceNode(node)}>
+                <Maximize2 className="size-3.5" strokeWidth={1.8} />
+              </OutputActionButton>
+              <OutputActionButton label={t("nodeDownload")} onClick={() => handlers.onDownloadReferenceNode(node)}>
+                <Download className="size-3.5" strokeWidth={1.8} />
+              </OutputActionButton>
+              <OutputActionButton label={t("nodeEdit")} onClick={() => handlers.onEditReferenceNode(node, "inpaint")}>
+                <Paintbrush className="size-3.5" strokeWidth={1.8} />
+              </OutputActionButton>
+              {node.generation ? (
+                <OutputActionButton label={t("nodeMetadata")} onClick={() => handlers.onShowNodeMetadata(node)}>
+                  <Info className="size-3.5" strokeWidth={1.8} />
+                </OutputActionButton>
+              ) : null}
+            </div>
             {/* 拖入其他节点图片时的高亮替换提示 */}
             {dragOver ? (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-primary/15 backdrop-blur-[1px]">
@@ -615,7 +653,7 @@ function GenerateGraphNodeView({
               </>
             ) : (
               <div className="flex size-full flex-col items-center justify-center gap-2">
-                <div className="absolute inset-0 animate-pulse bg-gradient-to-br from-muted/50 via-transparent to-muted/50" />
+                <div className="canvas-generating-aurora absolute inset-0" />
                 <span className={cn(
                   "relative size-6 animate-spin rounded-full border-2 border-primary/25",
                   isVideo ? "border-t-violet-500" : "border-t-primary",
@@ -951,7 +989,7 @@ function OutputGraphNodeView({
               </>
             ) : (
               <div className="flex size-full flex-col items-center justify-center gap-2">
-                <div className="absolute inset-0 animate-pulse bg-gradient-to-br from-muted/50 via-transparent to-muted/50" />
+                <div className="canvas-generating-aurora absolute inset-0" />
                 <span className={cn(
                   "relative size-6 animate-spin rounded-full border-2 border-primary/25",
                   isVideo ? "border-t-violet-500" : "border-t-primary",

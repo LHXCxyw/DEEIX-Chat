@@ -853,6 +853,11 @@ func (r *Repo) ListLatestSessionActivityByUserIDs(ctx context.Context, userIDs [
 // DeleteAccountHard 删除用户主记录及主要用户域数据。
 func (r *Repo) DeleteAccountHard(ctx context.Context, userID uint) error {
 	return translateError(r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 与个人技能预览和确认使用同一账号锁。
+		var user models.User
+		if err := tx.Unscoped().Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, userID).Error; err != nil {
+			return err
+		}
 		var builtinFileReferences int64
 		if err := tx.Table("knowledge_base_files AS kbf").
 			Joins("JOIN knowledge_bases AS kb ON kb.id = kbf.knowledge_base_id").
@@ -996,6 +1001,18 @@ func (r *Repo) DeleteAccountHard(ctx context.Context, userID uint) error {
 				label: "chat_conversation_projects",
 				run: func(db *gorm.DB) error {
 					return db.Unscoped().Where("user_id = ?", userID).Delete(&models.ConversationProject{}).Error
+				},
+			},
+			{
+				label: "skill_files",
+				run: func(db *gorm.DB) error {
+					return db.Where("skill_id IN (?)", userSkillSubQuery).Delete(&models.SkillFile{}).Error
+				},
+			},
+			{
+				label: "skill_import_snapshots",
+				run: func(db *gorm.DB) error {
+					return db.Where("owner_user_id = ?", userID).Delete(&models.SkillImportSnapshot{}).Error
 				},
 			},
 			{

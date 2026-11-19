@@ -6,16 +6,11 @@ import { AnimatePresence, motion } from "motion/react";
 import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
-import { Unplug } from "@/components/animate-ui/icons/unplug";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { InputGroupButton } from "@/components/ui/input-group";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { MCPToolDTO } from "@/shared/api/mcp-types";
-import { useIsMobile } from "@/shared/hooks/use-mobile";
-import { useChatPopoverAlignOffset } from "@/features/chat/hooks/use-chat-popover-align-offset";
 
 const DEFAULT_MCP_TOOL_SELECTION_LIMIT = 32;
 const MAX_MCP_TOOL_SELECTION_LIMIT = 128;
@@ -35,8 +30,6 @@ type ChatMCPProps = {
   selectedToolIDs: number[];
   defaultToolIDs: number[];
   maxSelectedTools: number;
-  placementPreference: "top" | "bottom";
-  disabled: boolean;
   onSelectedToolsChange: (toolIDs: number[]) => void;
   onDefaultToolsChange: (toolIDs: number[]) => void | Promise<void>;
 };
@@ -154,18 +147,12 @@ export function ChatMCP({
   selectedToolIDs,
   defaultToolIDs,
   maxSelectedTools,
-  placementPreference,
-  disabled,
   onSelectedToolsChange,
   onDefaultToolsChange,
 }: ChatMCPProps) {
   const tComposer = useTranslations("chat.composer");
-  const [hovered, setHovered] = React.useState(false);
   const [hoveredRowKey, setHoveredRowKey] = React.useState<string | null>(null);
   const [focusedRowKey, setFocusedRowKey] = React.useState<string | null>(null);
-  const [open, setOpen] = React.useState(false);
-  const popoverShift = useChatPopoverAlignOffset("start");
-  const isMobile = useIsMobile();
   const [search, setSearch] = React.useState("");
   const [expandedServerKeys, setExpandedServerKeys] = React.useState<Set<string>>(() => new Set());
   const selectedToolIDSet = React.useMemo(() => new Set(selectedToolIDs), [selectedToolIDs]);
@@ -287,69 +274,10 @@ export function ChatMCP({
   );
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <InputGroupButton
-              ref={popoverShift.triggerRef}
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="relative size-7 rounded-md text-muted-foreground hover:text-foreground sm:size-8"
-              disabled={disabled}
-              aria-label={tComposer("mcpTools")}
-              onMouseEnter={() => setHovered(true)}
-              onMouseLeave={() => setHovered(false)}
-            >
-              <Unplug
-                size={20}
-                strokeWidth={1.4}
-                animate={hovered ? "default" : undefined}
-              />
-              {selectedToolCount > 0 ? (
-                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-medium leading-none text-primary-foreground">
-                  {selectedToolCount}
-                </span>
-              ) : null}
-            </InputGroupButton>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="top" className="text-xs">
-          {selectedToolCount > 0
-            ? tComposer("mcpToolsSelected", { count: selectedToolCount })
-            : tComposer("mcpTools")}
-        </TooltipContent>
-      </Tooltip>
-      <PopoverContent
-        ref={popoverShift.contentRef}
-        side={placementPreference}
-        align="start"
-        alignOffset={popoverShift.alignOffset}
-        sideOffset={8}
-        avoidCollisions={false}
-        collisionPadding={8}
+      <section
+        aria-label={tComposer("mcpTools")}
         data-mcp-tools-popover-content
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-[min(20rem,calc(100vw-1rem))] flex-col p-1.5"
-        // 触屏设备没有物理键盘：默认聚焦首个可聚焦元素（搜索框）会拉起输入法并压缩面板高度。
-        onOpenAutoFocus={(event) => {
-          if (isMobile) event.preventDefault();
-        }}
-        onPointerDown={(event) => event.stopPropagation()}
-        onMouseDown={(event) => event.stopPropagation()}
-        onClick={(event) => event.stopPropagation()}
-        onPointerDownOutside={(event) => {
-          const target = event.target;
-          if (target instanceof Element && target.closest("[data-mcp-tools-popover-content]")) {
-            event.preventDefault();
-          }
-        }}
-        onFocusOutside={(event) => {
-          const target = event.target;
-          if (target instanceof Element && target.closest("[data-mcp-tools-popover-content]")) {
-            event.preventDefault();
-          }
-        }}
+        className="flex max-h-80 w-full flex-col p-1.5"
       >
         <div className="flex h-7 shrink-0 items-center justify-between gap-3 px-2 text-[11px] font-medium text-foreground/70">
           <span>{tComposer("mcpTools")}</span>
@@ -603,7 +531,6 @@ export function ChatMCP({
             </div>
           ) : null}
         </div>
-      </PopoverContent>
-    </Popover>
+      </section>
   );
 }

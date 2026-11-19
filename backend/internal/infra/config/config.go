@@ -371,6 +371,7 @@ type yamlConfig struct {
 		} `yaml:"local"`
 		S3 struct {
 			Endpoint        string `yaml:"endpoint"`
+			PublicBaseURL   string `yaml:"public_base_url"`
 			Region          string `yaml:"region"`
 			Bucket          string `yaml:"bucket"`
 			Prefix          string `yaml:"prefix"`
@@ -468,6 +469,7 @@ type Config struct {
 	StorageBackend             string
 	StorageRootDir             string
 	StorageS3Endpoint          string
+	StorageS3PublicBaseURL     string
 	StorageS3Region            string
 	StorageS3Bucket            string
 	StorageS3Prefix            string
@@ -730,6 +732,7 @@ func Load() Config {
 		StorageBackend:               envOr("STORAGE_BACKEND", yc.Storage.Backend, "local"),
 		StorageRootDir:               envOrPath("STORAGE_ROOT_DIR", yc.Storage.Local.RootDir, "./storage", yc.sourceDir),
 		StorageS3Endpoint:            envOr("STORAGE_S3_ENDPOINT", yc.Storage.S3.Endpoint, ""),
+		StorageS3PublicBaseURL:       envOr("STORAGE_S3_PUBLIC_BASE_URL", yc.Storage.S3.PublicBaseURL, ""),
 		StorageS3Region:              envOr("STORAGE_S3_REGION", yc.Storage.S3.Region, "auto"),
 		StorageS3Bucket:              envOr("STORAGE_S3_BUCKET", yc.Storage.S3.Bucket, ""),
 		StorageS3Prefix:              envOr("STORAGE_S3_PREFIX", yc.Storage.S3.Prefix, ""),

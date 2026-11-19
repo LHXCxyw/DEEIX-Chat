@@ -29,6 +29,7 @@ const (
 	MessageErrorCodeKnowledgeBaseNotReady         = "knowledge_base.not_ready"
 	MessageErrorCodeUpstreamRateLimited           = "upstream.rate_limited"
 	MessageErrorCodeUpstreamEmptyResponse         = "llm.empty_response"
+	MessageErrorCodeUpstreamReasoningOnly         = "llm.reasoning_only"
 	MessageErrorCodeUpstreamUnavailable           = "upstream.unavailable"
 	MessageErrorCodeUpstreamTimeout               = "upstream.timeout"
 	MessageErrorCodeToolRunFinalAnswerMissing     = "tool_run.final_answer_missing"
@@ -176,8 +177,15 @@ func classifyRunErrorCode(err error) string {
 	if IsUpstreamRateLimitError(err) {
 		return MessageErrorCodeUpstreamRateLimited
 	}
+	if errors.Is(err, ErrUpstreamReasoningOnly) {
+		return MessageErrorCodeUpstreamReasoningOnly
+	}
 	if errors.Is(err, ErrUpstreamEmptyResponse) {
 		return MessageErrorCodeUpstreamEmptyResponse
+	}
+	// 首字节等待超时是平台侧等待用尽，和「上游明确返回不可用」不同，必须分开记。
+	if errors.Is(err, context.DeadlineExceeded) {
+		return MessageErrorCodeUpstreamTimeout
 	}
 	if errors.Is(err, ErrUpstreamRequestFailed) {
 		return MessageErrorCodeUpstreamUnavailable
@@ -523,6 +531,9 @@ func MessageErrorCode(err error) string {
 	}
 	if IsUpstreamRateLimitError(err) {
 		return MessageErrorCodeUpstreamRateLimited
+	}
+	if errors.Is(err, ErrUpstreamReasoningOnly) {
+		return MessageErrorCodeUpstreamReasoningOnly
 	}
 	if errors.Is(err, ErrUpstreamEmptyResponse) {
 		return MessageErrorCodeUpstreamEmptyResponse

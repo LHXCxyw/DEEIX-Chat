@@ -6,6 +6,10 @@ import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 import { readAccessToken } from "@/shared/auth/session";
 import { dispatchFileLibraryInvalidated } from "@/entities/file";
 import { runBulkActionInChunks } from "@/shared/lib/bulk-action";
+import {
+  clearNewConversationSystemPrompt,
+  readNewConversationSystemPrompt,
+} from "@/shared/lib/new-conversation-system-prompt";
 import { resolveConversationDefaultModel } from "@/entities/conversation/lib/conversation-default-model";
 import {
   batchSetConversationProject,
@@ -490,11 +494,17 @@ export function useConversationSidebarList({
     const explicitModel = platformModelName?.trim() || "";
     const modelName = explicitModel || (await resolveConversationDefaultModel({ accessToken: token })).platformModelName;
 
+    // 新会话草稿里填写的系统提示词随创建请求一并提交，创建成功后清除草稿
+    const draftSystemPrompt = readNewConversationSystemPrompt();
     const item = await createConversation(token, {
       title: newConversationTitle,
       model: modelName,
       projectID: projectID?.trim() || "",
+      systemPrompt: draftSystemPrompt || undefined,
     });
+    if (draftSystemPrompt) {
+      clearNewConversationSystemPrompt();
+    }
     return upsertConversation(item);
   }, [newConversationTitle, upsertConversation]);
 

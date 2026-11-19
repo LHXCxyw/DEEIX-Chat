@@ -6,19 +6,13 @@ import * as React from "react";
 import { toast } from "sonner";
 
 import { Input } from "@/components/ui/input";
-import { InputGroupButton } from "@/components/ui/input-group";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   MAX_SELECTED_KNOWLEDGE_BASES,
   useChatKnowledgeBaseCatalog,
 } from "@/features/chat/hooks/use-chat-knowledge-base-catalog";
 import { ComposerOptionRow } from "@/features/chat/components/shared/composer-option-row";
-import { useChatPopoverAlignOffset } from "@/features/chat/hooks/use-chat-popover-align-offset";
-import { cn } from "@/lib/utils";
 import { useFeaturePolicy } from "@/shared/hooks/use-feature-policy";
-import { useIsMobile } from "@/shared/hooks/use-mobile";
 
 // RAG or embedding switched off is a deliberate admin choice, not a fault: knowledge bases cannot be
 // used at all, so the entry is hidden, as when the knowledge-base feature itself is off. Incomplete
@@ -27,30 +21,24 @@ const SWITCHED_OFF_REASONS: ReadonlySet<string> = new Set(["rag_disabled", "embe
 
 export function ChatKnowledgeBases({
   selectedIDs,
-  placementPreference,
-  disabled,
+  active = true,
   available,
   unavailableReason,
   onChange,
 }: {
   selectedIDs: string[];
-  placementPreference: "top" | "bottom";
-  disabled: boolean;
+  active?: boolean;
   available: boolean | null;
   unavailableReason: string;
   onChange: (ids: string[]) => void;
 }) {
   const t = useTranslations("chat.composer");
   const { knowledgeBaseEnabled } = useFeaturePolicy();
-  const { open, handleOpenChange, query, setQuery, items, loading, loadingMore, hasMore, loadMore } =
-    useChatKnowledgeBaseCatalog({ selectedIDs, onChange });
-  const popoverShift = useChatPopoverAlignOffset("start");
-  const isMobile = useIsMobile();
+  const { open, query, setQuery, items, loading, loadingMore, hasMore, loadMore } =
+    useChatKnowledgeBaseCatalog({ selectedIDs, onChange, active });
 
   React.useEffect(() => {
-    if (available === false && selectedIDs.length > 0) {
-      onChange([]);
-    }
+    if (available === false && selectedIDs.length > 0) onChange([]);
   }, [available, onChange, selectedIDs.length]);
 
   const selectedSet = React.useMemo(() => new Set(selectedIDs), [selectedIDs]);
@@ -75,74 +63,13 @@ export function ChatKnowledgeBases({
       break;
   }
 
-  // After every hook, so the effect above still clears a selection made before the switch-off.
-  if (!knowledgeBaseEnabled) return null;
-  if (available === false && SWITCHED_OFF_REASONS.has(unavailableReason)) return null;
+  const hidden = !knowledgeBaseEnabled || (available === false && SWITCHED_OFF_REASONS.has(unavailableReason));
 
-  return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <InputGroupButton
-              ref={popoverShift.triggerRef}
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className={cn(
-                "relative size-7 rounded-md text-muted-foreground hover:text-foreground sm:size-8",
-                selectedIDs.length > 0 && "bg-primary/10 text-primary hover:bg-primary/10 hover:text-primary",
-              )}
-              disabled={disabled}
-              aria-label={t("knowledgeBases")}
-            >
-              <BookOpen className="size-4" strokeWidth={1.6} />
-              {selectedIDs.length > 0 ? (
-                <span className="absolute -right-0.5 -top-0.5 min-w-3 rounded-full bg-primary px-0.5 text-center text-[8px] font-semibold leading-3 text-primary-foreground">
-                  {selectedIDs.length}
-                </span>
-              ) : null}
-            </InputGroupButton>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="top" className="text-xs">
-          {available === false
-            ? t("knowledgeBaseUnavailable")
-            : selectedIDs.length > 0
-              ? t("knowledgeBasesSelected", { count: selectedIDs.length })
-              : t("knowledgeBases")}
-        </TooltipContent>
-      </Tooltip>
-
-      <PopoverContent
-        ref={popoverShift.contentRef}
-        side={placementPreference}
-        align="start"
-        alignOffset={popoverShift.alignOffset}
-        sideOffset={8}
-        avoidCollisions={false}
-        collisionPadding={8}
+  const content = (
+      <section
+        aria-label={t("knowledgeBases")}
         data-knowledge-bases-popover-content
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-[min(20rem,calc(100vw-1rem))] flex-col p-1.5"
-        // 触屏设备没有物理键盘：默认聚焦首个可聚焦元素（搜索框）会拉起输入法并压缩面板高度。
-        onOpenAutoFocus={(event) => {
-          if (isMobile) event.preventDefault();
-        }}
-        onPointerDown={(event) => event.stopPropagation()}
-        onMouseDown={(event) => event.stopPropagation()}
-        onClick={(event) => event.stopPropagation()}
-        onPointerDownOutside={(event) => {
-          const target = event.target;
-          if (target instanceof Element && target.closest("[data-knowledge-bases-popover-content]")) {
-            event.preventDefault();
-          }
-        }}
-        onFocusOutside={(event) => {
-          const target = event.target;
-          if (target instanceof Element && target.closest("[data-knowledge-bases-popover-content]")) {
-            event.preventDefault();
-          }
-        }}
+        className="flex max-h-80 w-full flex-col p-1.5"
       >
         <div className="flex h-7 shrink-0 items-center justify-between gap-3 px-2 text-[11px] font-medium text-foreground/70">
           <span>{t("knowledgeBases")}</span>
@@ -212,7 +139,8 @@ export function ChatKnowledgeBases({
             </button>
           ) : null}
         </div>
-      </PopoverContent>
-    </Popover>
+      </section>
   );
+
+  return hidden || !open ? null : content;
 }

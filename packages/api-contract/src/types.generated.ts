@@ -1816,6 +1816,7 @@ export interface FileObjectResponse {
   fileID: string;
   fileName: string;
   lastAccessedAt: string | null;
+  locked: boolean;
   mimeType: string;
   processingErrorCode: string;
   processingErrorMessage: string;

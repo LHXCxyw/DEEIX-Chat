@@ -262,8 +262,11 @@ type GenerateOutput struct {
 	Citations           []string
 	GeneratedImages     []GeneratedImage
 	GeneratedVideos     []GeneratedVideo
-	RawJSON             string
-	Debug               *UpstreamDebugSnapshot `json:"-"`
+	// FinishReason 是上游返回的结束原因（stop / length / tool_calls 等），
+	// 用于区分「模型只想了没写」与「输出预算被思考耗尽」。
+	FinishReason string
+	RawJSON      string
+	Debug        *UpstreamDebugSnapshot `json:"-"`
 }
 
 // VideoTaskRetrieval 描述一次异步媒体任务回查的结果状态。

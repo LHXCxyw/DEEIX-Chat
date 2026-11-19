@@ -30,6 +30,10 @@ type agentCommandRuntime struct {
 	image     string
 }
 
+// agentOperationApprovalLifetime 要覆盖「等待执行槽位（最长 90 秒）+ 单次执行（命令 40 秒 / 浏览器 60 秒）」。
+// 审批有效期只有 1 分钟时，繁忙等待超过 1 分钟的请求必然在进入执行前过期失败。
+const agentOperationApprovalLifetime = 3 * time.Minute
+
 // SetAgentRuntime 只能在应用启动时注入。缺少任一安全依赖均拒绝启用。
 func (s *Service) SetAgentRuntime(executor runtime.Executor, repo repository.AgentOperationRepository, cfg config.AgentCommandConfig) error {
 	s.agentRuntime = nil
@@ -209,7 +213,7 @@ func (s *Service) executeWorkspaceCommand(ctx context.Context, input ExecuteTool
 	}
 	revision := item.Revision
 	now := time.Now().UTC()
-	if err := r.repo.Approve(ctx, input.UserID, spec.OperationID, revision, operation.Approval{Binding: spec.Binding(), GrantedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
+	if err := r.repo.Approve(ctx, input.UserID, spec.OperationID, revision, operation.Approval{Binding: spec.Binding(), GrantedAt: now, ExpiresAt: now.Add(agentOperationApprovalLifetime)}); err != nil {
 		return "", err
 	}
 	lease, err := s.acquireAgentCommandLease(ctx, r, input.UserID, spec.OperationID)

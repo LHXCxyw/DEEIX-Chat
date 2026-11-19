@@ -74,6 +74,21 @@ func TestReclaimStaleAgentSlots(t *testing.T) {
 	}
 }
 
+func TestReclaimSettledOrInterruptedBoundSlots(t *testing.T) {
+	past := time.Now().UTC().Add(-time.Hour)
+	repo := &reclaimRepo{slots: []admission.CommandSlotSnapshot{
+		// 进程中断：操作停在 running，槽位与操作租约都已过期。
+		{Slot: 0, OwnerUserID: 1, OperationID: "interrupted", Token: "t0", LeaseUntil: past, OperationStatus: "running", OperationLeaseUntil: &past, Identity: runtime.ContainerIdentity{ID: containerID64, Owner: containerID64, TaskID: "run", OperationID: "interrupted"}},
+		// 释放失败：操作已终态，槽位仍被占用。
+		{Slot: 1, OwnerUserID: 1, OperationID: "settled", Token: "t1", LeaseUntil: past, OperationStatus: "succeeded", OperationLeaseUntil: &past, Identity: runtime.ContainerIdentity{ID: containerID64, Owner: containerID64, TaskID: "run", OperationID: "settled"}},
+	}}
+	executor := &reclaimExecutor{}
+	released, recovered := newReclaimService(repo, executor).ReclaimStaleAgentSlots(context.Background())
+	if released != 0 || recovered != 2 || len(repo.released) != 2 {
+		t.Fatalf("running / 终态残留应被回收: released=%d recovered=%d %+v", released, recovered, repo.released)
+	}
+}
+
 func TestReclaimKeepsSlotWhenCleanupUnconfirmed(t *testing.T) {
 	past := time.Now().UTC().Add(-time.Hour)
 	repo := &reclaimRepo{slots: []admission.CommandSlotSnapshot{

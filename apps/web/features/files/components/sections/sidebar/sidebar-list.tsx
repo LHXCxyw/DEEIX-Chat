@@ -1,6 +1,6 @@
 "use client";
 
-import { DatabaseZap, Ellipsis, PencilLine, SquareCheckBig, Trash2, Zap } from "lucide-react";
+import { DatabaseZap, Ellipsis, Lock, PencilLine, SquareCheckBig, Trash2, Zap } from "lucide-react";
 import { useTranslations } from "next-intl";
 import * as React from "react";
 import { AnimatedText } from "@/components/ui/animated-text";
@@ -117,8 +117,10 @@ function SidebarListItem({
     >
       <Checkbox
         checked={checked}
-        className="absolute left-1.5 top-1/2 z-20 size-3 -translate-y-1/2"
-        aria-label={t("actions.selectFile")}
+        disabled={item.locked}
+        className="absolute left-1.5 top-1/2 z-20 size-3 -translate-y-1/2 disabled:opacity-40"
+        aria-label={item.locked ? t("lock.locked") : t("actions.selectFile")}
+        title={item.locked ? t("lock.lockedHint") : undefined}
         onClick={(event) => event.stopPropagation()}
         onCheckedChange={(nextChecked) => onToggleSelection(item.fileID, nextChecked === true)}
       />
@@ -146,6 +148,14 @@ function SidebarListItem({
           textClassName="text-current"
           scrollOverflow
         />
+        {item.locked ? (
+          <span
+            className="flex size-4 shrink-0 items-center justify-center text-primary/70"
+            title={t("lock.lockedHint")}
+          >
+            <Lock aria-hidden className="size-3" strokeWidth={1.6} />
+          </span>
+        ) : null}
       </Button>
 
       <div className="pointer-events-none absolute inset-y-0 right-1 z-20 flex items-center gap-0.5">
@@ -188,6 +198,7 @@ function SidebarListItem({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-32">
               <DropdownMenuItem
+                disabled={item.locked}
                 onSelect={(event) => {
                   event.preventDefault();
                   onToggleSelection(item.fileID, !checked);
@@ -225,8 +236,10 @@ function SidebarListItem({
             type="button"
             variant="ghost"
             size="icon"
-            className="size-5 shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-            aria-label={t("actions.delete")}
+            className="size-5 shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
+            aria-label={item.locked ? t("lock.lockedHint") : t("actions.delete")}
+            title={item.locked ? t("lock.lockedHint") : t("actions.delete")}
+            disabled={item.locked}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();

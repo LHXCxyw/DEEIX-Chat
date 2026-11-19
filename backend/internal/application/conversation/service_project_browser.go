@@ -320,7 +320,7 @@ func (s *Service) executeProjectBrowser(ctx context.Context, input ExecuteToolIn
 	}
 	revision := item.Revision
 	now := time.Now().UTC()
-	if err := r.repo.Approve(ctx, input.UserID, spec.OperationID, revision, operation.Approval{Binding: spec.Binding(), GrantedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
+	if err := r.repo.Approve(ctx, input.UserID, spec.OperationID, revision, operation.Approval{Binding: spec.Binding(), GrantedAt: now, ExpiresAt: now.Add(agentOperationApprovalLifetime)}); err != nil {
 		return "", err
 	}
 	lease, err := s.acquireAgentCommandLease(ctx, r, input.UserID, spec.OperationID)

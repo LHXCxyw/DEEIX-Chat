@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import packageMeta from "@/package.json";
 import { useAuthSession } from "@/shared/auth/auth-session-context";
 import { isSectionAvailable, useCapabilities } from "@/shared/capabilities";
+import { scheduleForcedNavigation } from "@/shared/lib/force-navigation";
 
 const ADMIN_SECTION_LABEL_KEYS: Record<AdminSection, string> = {
   statistics: "sections.statistics",
@@ -99,6 +100,13 @@ export function AdminSidebar({
                 ref={active ? activeLinkRef : undefined}
                 href={`${basePath}${item.href}`}
                 prefetch={false}
+                onClick={(event) => {
+                  if (event.defaultPrevented || event.button !== 0 ||
+                    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                    return;
+                  }
+                  scheduleForcedNavigation(`${basePath}${item.href}`);
+                }}
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "relative flex h-8 shrink-0 scroll-mx-3 items-center justify-between gap-2 whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-0 xl:h-9 xl:w-full xl:px-3.5",

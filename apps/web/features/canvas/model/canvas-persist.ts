@@ -3,6 +3,7 @@ import type {
   CanvasBookmark,
   CanvasDecoration,
   CanvasMediaType,
+  CanvasGenerationMeta,
   CanvasNodeReference,
   CanvasOperation,
   CanvasPointerMode,
@@ -39,7 +40,10 @@ export function toPersistedGraphNodes(nodes: ReadonlyArray<GraphNode>): Persiste
       case "prompt":
         return { ...meta, kind: "prompt", text: node.text };
       case "image":
-        return { ...meta, kind: "image", reference: node.reference };
+        return {
+          ...meta, kind: "image", reference: node.reference, imageWidth: node.imageWidth,
+          imageHeight: node.imageHeight, generation: node.generation,
+        };
       case "generate":
         return {
           ...meta, kind: "generate", mediaType: node.mediaType ?? "image", model: node.model, options: node.options,
@@ -55,14 +59,15 @@ export function toPersistedGraphNodes(nodes: ReadonlyArray<GraphNode>): Persiste
         return {
           ...meta, kind: "output", mediaType: node.mediaType, status: node.status, fileID: node.fileID,
           fileName: node.fileName, mimeType: node.mimeType, sizeBytes: node.sizeBytes, prompt: node.prompt,
-          model: node.model, sourceGenerateID: node.sourceGenerateID ?? null, errorMessage: node.errorMessage,
+          model: node.model, sourceGenerateID: node.sourceGenerateID ?? null,
+          generation: node.generation, errorMessage: node.errorMessage,
           errorDetail: node.errorDetail, completedAt: node.completedAt, durationMs: node.durationMs,
           durationSeconds: node.durationSeconds, pendingRetry: node.pendingRetry,
           // 运行中任务的恢复引用（仅运行期间存在）；状态文案/进度/预览为瞬态字段不落盘
           conversationID: node.conversationID, runID: node.runID,
         };
       case "media":
-        return { ...meta, kind: "media", mediaKind: node.mediaKind, reference: node.reference };
+        return { ...meta, kind: "media", mediaKind: node.mediaKind, reference: node.reference, generation: node.generation };
       case "timeline":
         return { ...meta, kind: "timeline", segments: node.segments, tracks: node.tracks, mutedTracks: node.mutedTracks };
     }
@@ -88,6 +93,26 @@ function reference(value: unknown): CanvasNodeReference | null { const v = obj(v
 function options(value: unknown): ConversationOptions | undefined { return obj(value) as ConversationOptions | null ?? undefined; }
 function operationOf(value: unknown): CanvasOperation { return value === "edit" || value === "inpaint" || value === "outpaint" || value === "crop" ? value : "generate"; }
 function mediaTypeOf(value: unknown): CanvasMediaType | undefined { return value === "video" ? "video" : value === "image" ? "image" : undefined; }
+// 生成参数快照：整块为空（旧数据）时返回 undefined，避免给普通素材节点伪造元数据
+function generationMetaOf(value: unknown): CanvasGenerationMeta | undefined {
+  const v = obj(value);
+  if (!v) return undefined;
+  const meta: CanvasGenerationMeta = {
+    prompt: text(v.prompt) || undefined,
+    model: text(v.model) || undefined,
+    modelScope: v.modelScope === "user" ? "user" : v.modelScope === "platform" ? "platform" : undefined,
+    userModelID: finite(v.userModelID) || undefined,
+    options: options(v.options),
+    resultCount: finite(v.resultCount) || undefined,
+    mediaType: mediaTypeOf(v.mediaType),
+    operation: v.operation === undefined ? undefined : operationOf(v.operation),
+    createdAt: finite(v.createdAt) || undefined,
+    sourceGenerateID: text(v.sourceGenerateID) || null,
+  };
+  const hasContent = Boolean(meta.prompt || meta.model || meta.options || meta.resultCount || meta.mediaType || meta.createdAt);
+  return hasContent ? meta : undefined;
+}
+
 // 保存待重试引用：校验 mediaType / runID / index 结构，非法数据按无引用处理
 function pendingRetryOf(value: unknown): OutputPendingRetry | undefined {
   const v = obj(value);
@@ -110,7 +135,11 @@ export function graphNode(value: unknown): PersistedGraphNode | null {
     return { ...meta, kind: "prompt", text: text(v.text) };
   }
   if (kind === "image") {
-    return { ...meta, kind: "image", reference: reference(v.reference) };
+    return {
+      ...meta, kind: "image", reference: reference(v.reference),
+      imageWidth: finite(v.imageWidth) || undefined, imageHeight: finite(v.imageHeight) || undefined,
+      generation: generationMetaOf(v.generation),
+    };
   }
   if (kind === "generate") {
     return {
@@ -138,7 +167,7 @@ export function graphNode(value: unknown): PersistedGraphNode | null {
       fileID: text(v.fileID) || undefined, fileName: text(v.fileName) || undefined,
       mimeType: text(v.mimeType) || undefined, sizeBytes: finite(v.sizeBytes) || undefined,
       prompt: text(v.prompt) || undefined, model: text(v.model) || undefined,
-      sourceGenerateID: text(v.sourceGenerateID) || null,
+      sourceGenerateID: text(v.sourceGenerateID) || null, generation: generationMetaOf(v.generation),
       errorMessage: text(v.errorMessage) || undefined, errorDetail: text(v.errorDetail) || undefined,
       completedAt: finite(v.completedAt) || undefined, durationMs: finite(v.durationMs) || undefined,
       durationSeconds: finite(v.durationSeconds) || undefined,
@@ -337,7 +366,10 @@ export function restoreGraphNodes(items: ReadonlyArray<PersistedGraphNode>): Gra
       case "prompt":
         return { ...meta, kind: "prompt", text: item.text } satisfies PromptGraphNode;
       case "image":
-        return { ...meta, kind: "image", reference: item.reference } satisfies ImageGraphNode;
+        return {
+          ...meta, kind: "image", reference: item.reference, imageWidth: item.imageWidth,
+          imageHeight: item.imageHeight, generation: item.generation,
+        } satisfies ImageGraphNode;
       case "generate":
         return {
           ...meta, kind: "generate", mediaType: item.mediaType ?? "image", model: item.model, options: item.options ?? {},
@@ -361,13 +393,17 @@ export function restoreGraphNodes(items: ReadonlyArray<PersistedGraphNode>): Gra
           fileID: item.fileID,
           fileName: item.fileName, mimeType: item.mimeType ?? (item.mediaType === "video" ? "video/mp4" : "image/png"),
           sizeBytes: item.sizeBytes, prompt: item.prompt, model: item.model,
-          sourceGenerateID: item.sourceGenerateID ?? null, errorMessage: item.errorMessage,
+          sourceGenerateID: item.sourceGenerateID ?? null, generation: item.generation,
+          errorMessage: item.errorMessage,
           errorDetail: item.errorDetail, completedAt: item.completedAt, durationMs: item.durationMs,
           durationSeconds: item.durationSeconds, pendingRetry: item.pendingRetry,
           conversationID: item.conversationID, runID: item.runID,
         } satisfies OutputGraphNode;
       case "media":
-        return { ...meta, kind: "media", mediaKind: item.mediaKind ?? "video", reference: item.reference } satisfies MediaGraphNode;
+        return {
+          ...meta, kind: "media", mediaKind: item.mediaKind ?? "video", reference: item.reference,
+          generation: item.generation,
+        } satisfies MediaGraphNode;
       case "timeline":
         return { ...meta, kind: "timeline", segments: item.segments, tracks: item.tracks, mutedTracks: item.mutedTracks } satisfies TimelineGraphNode;
     }

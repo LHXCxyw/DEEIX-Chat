@@ -368,11 +368,32 @@ func auditInput(c *gin.Context, action string, resourceID uint, detail any) apps
 }
 
 func writeSkillError(c *gin.Context, err error) {
-	if errors.Is(err, appskill.ErrSkillNotFound) {
+	var bodyLimit *http.MaxBytesError
+	if errors.As(err, &bodyLimit) || errors.Is(err, appskill.ErrImportTooLarge) {
+		response.ErrorFrom(c, http.StatusRequestEntityTooLarge, appskill.ErrImportTooLarge)
+		return
+	}
+	if errors.Is(err, appskill.ErrGitHubRateLimited) {
+		response.ErrorFrom(c, http.StatusTooManyRequests, err)
+		return
+	}
+	if errors.Is(err, appskill.ErrGitHubSource) {
 		response.ErrorFrom(c, http.StatusNotFound, err)
 		return
 	}
-	if errors.Is(err, appskill.ErrSkillConflict) {
+	if errors.Is(err, appskill.ErrGitHubAmbiguous) {
+		response.ErrorFrom(c, http.StatusBadRequest, err)
+		return
+	}
+	if errors.Is(err, appskill.ErrGitHubUnavailable) {
+		response.ErrorFrom(c, http.StatusBadGateway, err)
+		return
+	}
+	if errors.Is(err, appskill.ErrSkillNotFound) || errors.Is(err, appskill.ErrImportNotFound) {
+		response.ErrorFrom(c, http.StatusNotFound, err)
+		return
+	}
+	if errors.Is(err, appskill.ErrSkillConflict) || errors.Is(err, appskill.ErrSkillQuotaExceeded) {
 		response.ErrorFrom(c, http.StatusConflict, err)
 		return
 	}

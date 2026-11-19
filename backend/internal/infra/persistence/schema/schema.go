@@ -69,6 +69,8 @@ func Models() []any {
 		&models.AnnouncementUserState{},
 		&models.PromptPreset{},
 		&models.Skill{},
+		&models.SkillFile{},
+		&models.SkillImportSnapshot{},
 		&models.UIComponent{},
 		&models.KnowledgeBase{},
 		&models.KnowledgeBaseFile{},
@@ -196,6 +198,10 @@ func Migrate(db *gorm.DB) error {
 		return err
 	}
 	if err := backfillUsageLedgerBillingAt(db); err != nil {
+		return err
+	}
+	// 旧契约的暂存令牌不再可用，只清除旧暂存，不触碰已安装技能。
+	if err := db.Exec("DROP TABLE IF EXISTS skill_import_snapshots").Error; err != nil {
 		return err
 	}
 	return verifyBaselineTables(db)

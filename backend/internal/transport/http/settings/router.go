@@ -24,6 +24,8 @@ func (m *Module) RegisterRoutes(api *gin.RouterGroup) {
 func (m *Module) RegisterAdminRoutes(adminGroup *gin.RouterGroup) {
 	g := adminGroup.Group("/settings")
 	g.GET("", m.Handler.ListAll)
+	// 存储连接自检：保存存储设置后验证凭据、endpoint 与 bucket 是否可用。
+	g.POST("/storage/test", m.Handler.TestStorage)
 	g.GET("/tika/runtime", m.Handler.GetTikaRuntime)
 	g.POST("/tika/runtime/start", m.Handler.StartTikaRuntime)
 	g.POST("/tika/runtime/stop", m.Handler.StopTikaRuntime)

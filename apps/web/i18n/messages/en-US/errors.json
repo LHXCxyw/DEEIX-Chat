@@ -229,6 +229,7 @@
     "apiKeysRequired": "API keys are required.",
     "circuitBreakerDisabled": "Model circuit breaking is disabled. Enable it before performing this action.",
     "emptyResponse": "The model returned an empty response.",
+    "reasoningOnly": "The model returned reasoning only, with no answer. Its thinking likely exhausted the output budget or was truncated upstream. Raise this model's max output tokens, or use a non-reasoning model and retry.",
     "invalidAdapter": "This interface protocol is not supported. Choose another protocol.",
     "invalidApiKeysConfig": "Invalid API keys configuration.",
     "invalidCompatible": "Invalid compatibility mode.",
@@ -470,7 +471,14 @@
   "skill": {
     "invalidId": "Invalid skill ID.",
     "notFound": "Skill not found.",
-    "tooManyIds": "Too many skills were selected."
+    "tooManyIds": "Too many skills were selected.",
+    "githubSourceUnavailable": "The public GitHub repository, ref, or skill directory was not found.",
+    "githubRefAmbiguous": "Specify a full ref or commit SHA and a repository-relative path.",
+    "githubRateLimited": "GitHub rate limit reached. Try again later or upload a ZIP.",
+    "githubUnavailable": "GitHub is unavailable. Try again later or upload a ZIP.",
+    "importTooLarge": "The archive or its resources exceed the installation limits.",
+    "importNotFound": "This installation preview expired. Select the source again.",
+    "resourceQuotaExceeded": "Your skill files reached the 32 MiB limit. Remove unused skills to free space."
   },
   "skillTrigger": {
     "alreadyExists": "Skill trigger already exists."

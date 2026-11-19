@@ -120,6 +120,26 @@ func oneOf(allowed ...string) settingValidator {
 	}
 }
 
+// optionalBool 允许留空，留空表示沿用部署配置。
+func optionalBool() settingValidator {
+	return func(value string, key string) error {
+		if value == "" {
+			return nil
+		}
+		return boolValue()(value, key)
+	}
+}
+
+// optionalOneOf 允许留空，非空时必须命中枚举。
+func optionalOneOf(allowed ...string) settingValidator {
+	return func(value string, key string) error {
+		if value == "" {
+			return nil
+		}
+		return oneOf(allowed...)(value, key)
+	}
+}
+
 // optionalHTTPURL 只要求 http(s) 前缀，用于允许指向内网自建服务的地址。
 func optionalHTTPURL() settingValidator {
 	return func(value string, key string) error {

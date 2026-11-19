@@ -124,6 +124,7 @@ var sendMessageErrorStatuses = []sendMessageErrorStatus{
 	{err: appconversation.ErrMediaArtifactStorageQuotaExceeded, status: http.StatusConflict},
 	{err: appconversation.ErrGeneratedMediaArtifactUnavailable, status: http.StatusBadGateway},
 	{err: appconversation.ErrUpstreamEmptyResponse, status: http.StatusBadGateway},
+	{err: appconversation.ErrUpstreamReasoningOnly, status: http.StatusBadGateway},
 	{err: appconversation.ErrToolRunFinalAnswerMissing, status: http.StatusBadGateway},
 	{err: appconversation.ErrMessageGenerationCanceled, status: http.StatusBadRequest},
 	{err: appconversation.ErrMessageGenerationInterrupted, status: http.StatusServiceUnavailable},

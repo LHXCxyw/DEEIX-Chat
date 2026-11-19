@@ -1,4 +1,4 @@
-import { toast } from "sonner";
+﻿import { toast } from "sonner";
 import {
   canvasChatImageSourceToFile,
   resolveCanvasChatImageSource,
@@ -51,6 +51,7 @@ import {
   CANVAS_MIN_SCALE,
   type CanvasBookmark,
   type CanvasDecoration,
+  type CanvasGenerationMeta,
   type CanvasMediaKind,
   type CanvasMediaType,
   type CanvasNodeMediaHint,
@@ -103,6 +104,24 @@ import { ApiError, ApiNetworkError } from "@/shared/api/http-client";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 import { resolveLocalizedErrorMessageWithoutReference } from "@/i18n/resolve-error-message";
 import { isFiniteNumber, isRecord, parseJSON, readString } from "@/shared/lib/type-guards";
+
+// 画布任务会话是一次性会话：运行刚结束时后端可能仍视其 Run 为活跃而拒绝删除
+// （conversation.deletion_pending），因此按退避重试，避免"创作画布"在会话列表里堆积。
+const TASK_CONVERSATION_DELETE_RETRY_DELAYS_MS = [0, 1500, 4000];
+
+async function deleteTaskConversation(token: string, conversationID: string): Promise<void> {
+  for (const delay of TASK_CONVERSATION_DELETE_RETRY_DELAYS_MS) {
+    if (delay > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+    try {
+      await deleteConversation(token, conversationID);
+      return;
+    } catch {
+      // 运行租约尚未释放时会被拒绝，按退避再试。
+    }
+  }
+}
 
 // 生成流程所需的本地化文案，由组件层注入，避免 store 依赖 React 上下文
 export type CanvasStoreLabels = {
@@ -225,7 +244,15 @@ function waitForRequeryTick(signal: AbortSignal): Promise<void> {
 }
 // 尚未注册 AbortController 的启动窗口（取 token/创建会话期间）收到的取消请求
 const startAborts = new Set<string>();
+// 已进入启动流程但仍未产生运行中输出节点的生成节点。
+// 取 token、创建任务会话、等待素材就绪期间状态尚未变化，只有这个同步标记能拦住重复点击。
+const startingGenerateNodes = new Set<string>();
+// 启动期去重的自动失效时间：覆盖取 token + 创建任务会话的正常耗时，异常路径也能自愈。
+const STARTING_GENERATE_GUARD_TTL_MS = 60_000;
 let labels: CanvasStoreLabels | null = null;
+// 画布节点锁定与文件级锁定的同步通道：素材在画布锁定后，文件列表里同样标记为锁定，
+// 从而在批量清理时自动跳过。由 React 层注入（需要登录态），store 不直接依赖 API。
+let fileLockSync: ((fileIDs: string[], locked: boolean) => void) | null = null;
 let modelCatalog: CanvasModelOption[] = [];
 let persistTimer: number | null = null;
 let cloudPersist: ((raw: string) => void) | null = null;
@@ -844,7 +871,13 @@ function restoreFromPersisted(persisted: PersistedCanvasState, viewportOverride?
   undoStack.length = 0;
   redoStack.length = 0;
   state = {
-    ...state, nodes: reconciled.nodes, edges: restoredEdges, decorations: reconciled.decorations,
+    ...state, nodes: reconciled.nodes, edges: restoredEdges,
+    // 载入时按成员内容重新贴合组边框：修复历史数据里"只扩不缩"留下的大片空白
+    decorations: refitFrameDecorations(
+      frameRefitElements(reconciled.nodes, reconciled.decorations),
+      frameRefitElements(reconciled.nodes, reconciled.decorations),
+      reconciled.decorations,
+    ),
     bookmarks: active?.bookmarks ?? persisted.bookmarks ?? [], canvases, activeCanvasID,
     projectName: persisted.projectName ?? "Untitled project", versions: persisted.versions ?? [],
     viewport: viewportOverride
@@ -882,10 +915,100 @@ type GenerateResultEntry = {
   pendingRetry?: OutputPendingRetry;
 };
 
+// 节点当前承载的文件：参考素材取文件引用，输出 / 生成节点取已完成的产物。
+// 用于把画布锁定状态同步到文件库，避免这些文件在批量清理时被误删。
+function nodeFileIDs(node: GraphNode, nodes: readonly GraphNode[]): string[] {
+  switch (node.kind) {
+    case "image":
+    case "media":
+      return node.reference?.fileID ? [node.reference.fileID] : [];
+    case "output":
+      return node.status === "done" && node.fileID ? [node.fileID] : [];
+    case "generate": {
+      const latest = nodes
+        .filter((item): item is OutputGraphNode =>
+          item.kind === "output" && item.sourceGenerateID === node.id
+          && item.status === "done" && Boolean(item.fileID))
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .at(-1);
+      return latest?.fileID ? [latest.fileID] : [];
+    }
+    default:
+      return [];
+  }
+}
+
+// 输出结果转为独立素材节点：保留原节点 ID、位置与锁定状态，产物文件改为参考素材，
+// 重新生成时旧图仍留在画布上，可继续作为参考图 / 参考视频接入其他节点。
+// 生成参数优先取输出节点上的快照；旧数据缺失时从来源生成节点补齐（含 options / 数量）。
+function outputAsAssetNode(node: OutputGraphNode, generateNode: GenerateGraphNode): GraphNode {
+  const isVideo = (node.mediaType ?? "image") === "video";
+  const reference: CanvasNodeReference = {
+    fileID: node.fileID ?? "",
+    fileName: node.fileName ?? (isVideo ? "video.mp4" : "image.png"),
+    mimeType: node.mimeType ?? (isVideo ? "video/mp4" : "image/png"),
+    sizeBytes: node.sizeBytes ?? 0,
+  };
+  const base = {
+    id: node.id,
+    x: node.x,
+    y: node.y,
+    createdAt: node.createdAt,
+    ...(node.locked ? { locked: true } : {}),
+    ...(node.frameID ? { frameID: node.frameID } : {}),
+    ...(node.groupID ? { groupID: node.groupID } : {}),
+    ...(node.zIndex !== undefined ? { zIndex: node.zIndex } : {}),
+  };
+  // 生成时参数随产物一起迁移：图片素材节点据此展示生成元数据与同款操作
+  const generation: CanvasGenerationMeta = {
+    ...(node.generation ?? {}),
+    prompt: node.generation?.prompt ?? node.prompt ?? generateNode.prompt,
+    model: node.generation?.model ?? node.model ?? generateNode.model,
+    modelScope: node.generation?.modelScope ?? generateNode.modelScope,
+    userModelID: node.generation?.userModelID ?? generateNode.userModelID,
+    options: node.generation?.options ?? generateNode.options,
+    resultCount: node.generation?.resultCount ?? generateNode.resultCount,
+    mediaType: node.generation?.mediaType ?? node.mediaType ?? generateNode.mediaType,
+    operation: node.generation?.operation ?? generateNode.operation,
+    createdAt: node.generation?.createdAt ?? node.completedAt ?? node.createdAt,
+    sourceGenerateID: node.generation?.sourceGenerateID ?? generateNode.id,
+  };
+  if (isVideo) {
+    return { ...base, kind: "media", mediaKind: "video", reference, previewURL: node.objectURL, generation };
+  }
+  return { ...base, kind: "image", reference, previewURL: node.objectURL, generation };
+}
+
+// 生成参数快照：发起时固化，后续修改生成节点不会影响已产出素材的元数据。
+function generationMetaFor(
+  node: GenerateGraphNode,
+  context: {
+    prompt: string;
+    model: string;
+    resultCount: number;
+    mediaType: CanvasMediaType;
+    operation: CanvasOperation;
+    createdAt: number;
+  },
+): CanvasGenerationMeta {
+  return {
+    prompt: context.prompt,
+    model: context.model,
+    modelScope: node.modelScope,
+    userModelID: node.userModelID,
+    options: node.options,
+    resultCount: context.resultCount,
+    mediaType: context.mediaType,
+    operation: context.operation,
+    createdAt: context.createdAt,
+    sourceGenerateID: node.id,
+  };
+}
+
 // 任务创建时立即分配输出节点：优先复用已连接的空闲输出节点，不足时在生成节点右侧
 // 派生新节点并连线（与 writeGenerateResults 的落位规则一致）。分配出的节点立刻进入
 // running 态承接任务等待/进度/取消，生成节点不再承载运行状态。
-function allocateOutputTargets(generateNode: GenerateGraphNode, count: number): string[] {
+function allocateOutputTargets(generateNode: GenerateGraphNode, count: number, generation: CanvasGenerationMeta): string[] {
   if (count <= 0) {
     return [];
   }
@@ -899,17 +1022,31 @@ function allocateOutputTargets(generateNode: GenerateGraphNode, count: number): 
       .filter((edge) => edge.fromNodeID === generateNode.id && edge.toPort === "result")
       .map((edge) => current.nodes.find((node) => node.id === edge.toNodeID))
       .filter((node): node is OutputGraphNode => node?.kind === "output")
-      .filter((node) => (!node.mediaType || node.mediaType === mediaType) && node.status === "empty")
+      .filter((node) => !node.mediaType || node.mediaType === mediaType)
       .sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
 
-    const targets = connectedTargets.slice(0, count);
+    // 上一轮已产出的结果先「断线成素材」：断开与生成节点的结果连线，结果卡片原位转为
+    // 独立图片 / 视频素材节点。这样重新生成只会在下方分配新的输出节点，旧图不会被覆盖，
+    // 也不会被生成卡片吸收后从画布上消失。
+    const detachedIDs = new Set(
+      connectedTargets
+        .filter((node) => node.status === "done" && Boolean(node.fileID))
+        .map((node) => node.id),
+    );
+    const reusableTargets = connectedTargets.filter(
+      (node) => !detachedIDs.has(node.id) && node.status === "empty",
+    );
+    const targets = reusableTargets.slice(0, count);
+    // 纵向游标按断线前的位置计算，新节点总是落在旧素材下方，避免与刚转正的素材重叠
     const bottomY = connectedTargets.length > 0
       ? Math.max(...connectedTargets.map((target) => target.y + size.height))
       : generateNode.y + Math.round((generateSize.height - size.height) / 2);
     let nextSpawnY = bottomY;
     const spawned: OutputGraphNode[] = [];
-    const nodes = [...current.nodes];
-    const edges = [...current.edges];
+    const nodes: GraphNode[] = current.nodes.map((node) =>
+      detachedIDs.has(node.id) && node.kind === "output" ? outputAsAssetNode(node, generateNode) : node);
+    const edges = current.edges.filter((edge) =>
+      !(edge.fromNodeID === generateNode.id && edge.toPort === "result" && detachedIDs.has(edge.toNodeID)));
     while (targets.length + spawned.length < count) {
       const outputID = createNodeID();
       const outputNode: OutputGraphNode = {
@@ -958,6 +1095,7 @@ function allocateOutputTargets(generateNode: GenerateGraphNode, count: number): 
         errorMessage: undefined, errorDetail: undefined, pendingRetry: undefined, retrySaving: false,
         completedAt: undefined, durationMs: undefined, durationSeconds: undefined,
         sourceGenerateID: generateNode.id,
+        generation,
         statusLabel: labels?.nodePreparing ?? "",
         previewURL: undefined, progress: undefined,
       };
@@ -993,19 +1131,22 @@ function setStateWithMutation<T>(updater: (current: CanvasState) => { result: T;
 function writeResultsIntoTargets(
   targetIDs: ReadonlyArray<string>,
   entries: GenerateResultEntry[],
-  context: { prompt: string; modelName: string; durationMs?: number; durationSeconds?: number; savePendingLabel?: string },
+  context: {
+    prompt: string; modelName: string; durationMs?: number; durationSeconds?: number;
+    savePendingLabel?: string; generation?: CanvasGenerationMeta;
+  },
 ): void {
   const completedAt = Date.now();
   const writeEntry = (node: OutputGraphNode, entry: GenerateResultEntry | undefined): OutputGraphNode => {
     if (!entry) {
-      // 目标多于结果：复位为空状态
+      // 目标多于结果：复位为空状态（一并清除生成元数据，避免空节点悬停出现操作）
       return {
         ...node, status: "empty",
         fileID: undefined, fileName: undefined, mimeType: undefined, sizeBytes: undefined,
         objectURL: undefined, imageLoadFailed: false,
         errorMessage: undefined, errorDetail: undefined, pendingRetry: undefined, retrySaving: false,
         statusLabel: undefined, previewURL: undefined, progress: undefined,
-        conversationID: undefined, runID: undefined,
+        conversationID: undefined, runID: undefined, generation: undefined,
       };
     }
     if (entry.pendingRetry) {
@@ -1021,6 +1162,7 @@ function writeResultsIntoTargets(
         statusLabel: undefined, previewURL: undefined, progress: undefined,
         conversationID: undefined,
         pendingRetry: entry.pendingRetry,
+        generation: node.generation ?? context.generation,
       };
     }
     return {
@@ -1033,6 +1175,7 @@ function writeResultsIntoTargets(
       durationSeconds: entry.durationSeconds ?? context.durationSeconds,
       statusLabel: undefined, previewURL: undefined, progress: undefined,
       conversationID: undefined, runID: undefined, pendingRetry: undefined, retrySaving: false,
+      generation: node.generation ?? context.generation,
     };
   };
 
@@ -1058,6 +1201,7 @@ function writeResultsIntoTargets(
         y: lastY + size.height + 32,
         createdAt: Date.now(), status: "empty",
         sourceGenerateID,
+        generation: context.generation,
       };
       lastY = outputNode.y;
       nodes.push(outputNode);
@@ -1102,7 +1246,10 @@ function writeResultsIntoTargets(
 function writeGenerateResults(
   generateNode: GenerateGraphNode,
   entries: GenerateResultEntry[],
-  context: { prompt: string; modelName: string; durationMs?: number; durationSeconds?: number; savePendingLabel?: string },
+  context: {
+    prompt: string; modelName: string; durationMs?: number; durationSeconds?: number;
+    savePendingLabel?: string; generation?: CanvasGenerationMeta;
+  },
 ): void {
   const mediaType = generateNode.mediaType ?? "image";
   const size = GRAPH_NODE_SIZES.output;
@@ -1115,13 +1262,21 @@ function writeGenerateResults(
       .filter((node) => !node.mediaType || node.mediaType === mediaType)
       .sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
 
-    const nodes: GraphNode[] = [...current.nodes];
-    const edges: GraphEdge[] = [...current.edges];
+    // 旧结果同样先断线成素材：兜底路径不覆盖历史产物，保证旧图始终留在画布上。
+    const detachedIDs = new Set(
+      connectedTargets
+        .filter((node) => node.status === "done" && Boolean(node.fileID))
+        .map((node) => node.id),
+    );
+    const nodes: GraphNode[] = current.nodes.map((node) =>
+      detachedIDs.has(node.id) && node.kind === "output" ? outputAsAssetNode(node, generateNode) : node);
+    const edges: GraphEdge[] = current.edges.filter((edge) =>
+      !(edge.fromNodeID === generateNode.id && edge.toPort === "result" && detachedIDs.has(edge.toNodeID)));
     const completedAt = Date.now();
 
     // 只复用仍为空的输出节点承接本次结果；已有结果的输出节点保留原内容不覆盖，
     // 运行中的输出节点不可占用，不足的结果派生新的输出节点，让多次生成的结果在画布上共存。
-    const reusableTargets = connectedTargets.filter((node) => !(node.status === "done" && node.fileID) && node.status !== "running");
+    const reusableTargets = connectedTargets.filter((node) => !detachedIDs.has(node.id) && node.status === "empty");
     const targets: OutputGraphNode[] = reusableTargets.slice(0, entries.length);
     const outputX = generateNode.x + generateSize.width + 96;
     const bottomY = connectedTargets.length > 0
@@ -1136,6 +1291,8 @@ function writeGenerateResults(
         x: outputX,
         y: nextSpawnY,
         createdAt: Date.now(), status: "empty",
+        sourceGenerateID: generateNode.id,
+        generation: context.generation,
       };
       nextSpawnY += size.height + 32;
       nodes.push(outputNode);
@@ -1180,6 +1337,7 @@ function writeGenerateResults(
           errorDetail: undefined, completedAt,
           durationMs: context.durationMs, durationSeconds: undefined,
           pendingRetry: entry.pendingRetry,
+          generation: node.generation ?? context.generation,
         }
         : entry
           ? {
@@ -1190,9 +1348,10 @@ function writeGenerateResults(
             completedAt, durationMs: context.durationMs,
             durationSeconds: entry.durationSeconds ?? context.durationSeconds,
             pendingRetry: undefined,
+            generation: node.generation ?? context.generation,
           }
           // 输出节点多于结果时重置为空状态
-          : { ...node, status: "empty", fileID: undefined, fileName: undefined, mimeType: undefined, sizeBytes: undefined, objectURL: undefined, imageLoadFailed: false, errorMessage: undefined, errorDetail: undefined, sourceGenerateID: generateNode.id, pendingRetry: undefined };
+          : { ...node, status: "empty", fileID: undefined, fileName: undefined, mimeType: undefined, sizeBytes: undefined, objectURL: undefined, imageLoadFailed: false, errorMessage: undefined, errorDetail: undefined, sourceGenerateID: generateNode.id, pendingRetry: undefined, generation: undefined };
       return next;
     });
 
@@ -1334,6 +1493,11 @@ const canvasStoreImplementation = {
 
   setCloudPersist(next: ((raw: string) => void) | null): void {
     cloudPersist = next;
+  },
+
+  // 注入文件锁定同步器：画布锁定 / 解锁素材时，同步文件库里对应文件的锁定标记
+  setFileLockSync(next: ((fileIDs: string[], locked: boolean) => void) | null): void {
+    fileLockSync = next;
   },
 
   // 立即完成挂起的持久化并推送云端（页面隐藏/关闭时的防抖丢尾兜底）
@@ -1551,7 +1715,12 @@ const canvasStoreImplementation = {
     if (!target) return;
     const nodes = restoreGraphNodes(target.graphNodes ?? []);
     const edges = restoreEdges(target.edges ?? [], nodes);
-    setState((current) => ({ ...current, canvases: pages, activeCanvasID: canvasID, nodes, edges, decorations: target.decorations, bookmarks: target.bookmarks, viewport: target.viewport, selectedNodeIDs: [], selectedDecorationIDs: [], selectedEdgeIDs: [] }));
+    const decorations = refitFrameDecorations(
+      frameRefitElements(nodes, target.decorations),
+      frameRefitElements(nodes, target.decorations),
+      target.decorations,
+    );
+    setState((current) => ({ ...current, canvases: pages, activeCanvasID: canvasID, nodes, edges, decorations, bookmarks: target.bookmarks, viewport: target.viewport, selectedNodeIDs: [], selectedDecorationIDs: [], selectedEdgeIDs: [] }));
     hydrateNodeImages(nodes);
   },
 
@@ -1566,7 +1735,12 @@ const canvasStoreImplementation = {
     const target = canvasID === state.activeCanvasID ? remaining[0] : pages.find((item) => item.id === state.activeCanvasID) ?? remaining[0];
     const nodes = restoreGraphNodes(target.graphNodes ?? []);
     const edges = restoreEdges(target.edges ?? [], nodes);
-    setState((current) => ({ ...current, canvases: remaining, activeCanvasID: target.id, nodes, edges, decorations: target.decorations, bookmarks: target.bookmarks, viewport: target.viewport, selectedNodeIDs: [], selectedDecorationIDs: [], selectedEdgeIDs: [] }));
+    const decorations = refitFrameDecorations(
+      frameRefitElements(nodes, target.decorations),
+      frameRefitElements(nodes, target.decorations),
+      target.decorations,
+    );
+    setState((current) => ({ ...current, canvases: remaining, activeCanvasID: target.id, nodes, edges, decorations, bookmarks: target.bookmarks, viewport: target.viewport, selectedNodeIDs: [], selectedDecorationIDs: [], selectedEdgeIDs: [] }));
     hydrateNodeImages(nodes);
   },
 
@@ -1689,6 +1863,15 @@ const canvasStoreImplementation = {
     const selected = [...state.nodes.filter((item) => nodes.has(item.id)), ...state.decorations.filter((item) => decorations.has(item.id))];
     const lock = selected.some((item) => !item.locked);
     setState((current) => ({ ...current, nodes: current.nodes.map((item) => nodes.has(item.id) ? { ...item, locked: lock } : item), decorations: current.decorations.map((item) => decorations.has(item.id) ? { ...item, locked: lock } : item) }));
+    // 同步文件级锁定：锁定后的素材在文件列表中标记为锁定，并自动排除在批量删除之外
+    if (fileLockSync) {
+      const fileIDs = state.nodes
+        .filter((item) => nodes.has(item.id))
+        .flatMap((item) => nodeFileIDs(item, state.nodes));
+      if (fileIDs.length > 0) {
+        fileLockSync(Array.from(new Set(fileIDs)), lock);
+      }
+    }
   },
 
   addBookmark(name?: string): void {
@@ -1795,6 +1978,16 @@ const canvasStoreImplementation = {
       recordGraphHistory(currentSnapshot());
     }
     updateNode(nodeID, (node) => ({ ...node, ...patch, id: node.id, kind: node.kind }) as GraphNode);
+    // 右键菜单的单个节点锁定同样要落到文件库：素材锁定后在全选 / 批量清理中被跳过
+    if (patch.locked !== undefined && fileLockSync) {
+      const node = state.nodes.find((item) => item.id === nodeID);
+      if (node) {
+        const fileIDs = nodeFileIDs(node, state.nodes);
+        if (fileIDs.length > 0) {
+          fileLockSync(fileIDs, patch.locked);
+        }
+      }
+    }
   },
 
   // 参考素材节点预览缺失时按 fileID 拉取（刷新恢复、跨节点拖入后由视图触发）
@@ -1828,6 +2021,36 @@ const canvasStoreImplementation = {
       const reconciled = reconcileFrameMembership(nodes, decorations);
       return { ...current, nodes: reconciled.nodes, decorations: reconciled.decorations };
     });
+  },
+
+  // 组表头自动排版：一次性写入节点位置与 Frame 边界，并显式保留本组成员。
+  // moveNodes 会立即按中心点重算归属，节点在 Frame 扩展前落入相邻组就会改挂；
+  // 这里在同一状态更新里完成移动与扩展，避免被相邻组吸走。
+  arrangeFrameMembers(
+    frameID: string,
+    positionList: ReadonlyArray<{ nodeID: string; x: number; y: number }>,
+    bounds: { x: number; y: number; width: number; height: number },
+  ): void {
+    const positions = new Map(positionList.map((item) => [item.nodeID, item]));
+    if (positions.size === 0) {
+      return;
+    }
+    recordGraphHistory(currentSnapshot());
+    setState((current) => {
+      const nodes = current.nodes.map((node) => {
+        const position = positions.get(node.id);
+        return position ? { ...node, x: position.x, y: position.y, frameID } : node;
+      });
+      const decorations = current.decorations.map((item) =>
+        item.id === frameID && item.kind === "frame" ? { ...item, ...bounds } : item);
+      const reconciled = reconcileFrameMembership(nodes, decorations);
+      return {
+        ...current,
+        nodes: reconciled.nodes.map((node) => (positions.has(node.id) ? { ...node, frameID } : node)),
+        decorations: reconciled.decorations,
+      };
+    });
+    updateHistoryAvailability();
   },
 
   beginNodeMove(): void {
@@ -2127,11 +2350,11 @@ const canvasStoreImplementation = {
     setState((current) => {
       const source = current.nodes.find((node) => node.id === attempt.fromNodeID);
       const target = current.nodes.find((node) => node.id === attempt.toNodeID);
-      // 文本节点连到生成节点的文本端口：目标提示词为空时自动填充文本内容
+      // 文本节点连到生成节点的文本端口：用新文本替换节点内原有提示词，
+      // 避免先前的文本残留导致「连上新文本却仍按旧提示词生成」。
       const filledNodes = attempt.toPort === "prompt"
         && source?.kind === "prompt"
         && target?.kind === "generate"
-        && !(target.prompt ?? "").trim()
         && source.text.trim()
         ? current.nodes.map((node) => node.id === target.id ? { ...node, prompt: source.text } : node)
         : current.nodes;
@@ -2327,6 +2550,15 @@ const canvasStoreImplementation = {
     if (hasRunningOutput) {
       return;
     }
+    // 启动期同步去重：取 token、创建任务会话、等待素材就绪都发生在输出节点转 running 之前，
+    // 这段时间里状态没有变化，连点会产生多条生成请求与重复计费。
+    if (startingGenerateNodes.has(generateNodeID)) {
+      return;
+    }
+    startingGenerateNodes.add(generateNodeID);
+    // 兜底：任何提前返回或异常都不该永久锁住该节点。
+    window.setTimeout(() => startingGenerateNodes.delete(generateNodeID), STARTING_GENERATE_GUARD_TTL_MS);
+    const releaseStartGuard = () => startingGenerateNodes.delete(generateNodeID);
     startAborts.delete(generateNodeID);
     const mediaType = generateNode.mediaType ?? "image";
     const inputs = gatherGraphGenerateInputs(generateNodeID, state.nodes, state.edges);
@@ -2349,6 +2581,7 @@ const canvasStoreImplementation = {
       const message = mediaType === "video" ? (labels.noVideoModels ?? labels.noImageModels) : labels.noImageModels;
       markGenerateNodeError(generateNodeID, message);
       toast.error(message);
+      releaseStartGuard();
       return;
     }
     if (!graphGenerateHasInputs({ ...inputs, prompt }) || (mediaType === "video" && !prompt.trim())) {
@@ -2357,6 +2590,7 @@ const canvasStoreImplementation = {
         ? labels.videoPromptRequired
         : labels.missingPromptInput;
       markGenerateNodeError(generateNodeID, message);
+      releaseStartGuard();
       return;
     }
     const promptAssets = promptAssetReferences(generateNode, state.nodes, boundPrompt);
@@ -2382,6 +2616,7 @@ const canvasStoreImplementation = {
             : labels.imageUnsupported;
       markGenerateNodeError(generateNodeID, message);
       toast.error(message);
+      releaseStartGuard();
       return;
     }
 
@@ -2389,6 +2624,7 @@ const canvasStoreImplementation = {
     if (!token) {
       markGenerateNodeError(generateNodeID, labels.needLogin);
       toast.error(labels.needLogin);
+      releaseStartGuard();
       return;
     }
 
@@ -2397,6 +2633,7 @@ const canvasStoreImplementation = {
       conversationID = await createTaskConversation(token);
     } catch {
       markGenerateNodeError(generateNodeID, labels.conversationCreateFailed);
+      releaseStartGuard();
       return;
     }
 
@@ -2412,7 +2649,13 @@ const canvasStoreImplementation = {
 
     // 任务创建即转交输出节点：先分配/派生输出节点并进入 running 态（等待/进度/取消都在输出节点），
     // 生成节点只同步模型配置；任务引用不写生成节点（支持并发多次生成，恢复引擎按输出节点分组接管）
-    const outputNodeIDs = allocateOutputTargets(generateNode, resultCount);
+    const outputNodeIDs = allocateOutputTargets(
+      generateNode,
+      resultCount,
+      generationMetaFor(generateNode, {
+        prompt, model: model.platformModelName, resultCount, mediaType, operation, createdAt: startedAt,
+      }),
+    );
     updateNode(generateNodeID, (node) => {
       if (node.kind !== "generate") {
         return node;
@@ -2440,7 +2683,8 @@ const canvasStoreImplementation = {
     if (startAborts.has(runID)) {
       startAborts.delete(runID);
       markOutputTargetsError(outputNodeIDs, labels.canceled ?? "");
-      void deleteConversation(token, conversationID).catch(() => {});
+      void deleteTaskConversation(token, conversationID);
+      releaseStartGuard();
       return;
     }
 
@@ -2462,6 +2706,7 @@ const canvasStoreImplementation = {
       token,
       startedAt,
     });
+    releaseStartGuard();
   },
 
   async runGeneration({
@@ -2601,6 +2846,18 @@ const canvasStoreImplementation = {
       // 运行失败：错误落在任务绑定的输出节点上（保留 runID 供重查），生成节点仅清除任务引用
       if (controller.signal.aborted) {
         markOutputTargetsError(outputNodeIDs, labels?.canceled ?? "");
+      } else if (error instanceof ApiError && error.errorCode === "conversation_run.stream_interrupted") {
+        // 连接在收尾阶段断开时，服务端可能已经把结果写进任务会话：先按消息恢复，
+        // 恢复不到再落错误态，避免"上游成功、画布报错"。
+        await canvasStore.restoreOutputRunFromConversation(
+          {
+            conversationID,
+            mediaType,
+            outputIDs: outputNodeIDs,
+            sourceGenerateID: generateNodeID,
+          },
+          token,
+        );
       } else if (error instanceof ApiError && error.errorCode === "content_moderation.blocked") {
         markOutputTargetsError(outputNodeIDs, labels?.moderationBlocked ?? "", errorDetailFromApiError(error));
       } else if (error instanceof ApiError) {
@@ -2618,7 +2875,7 @@ const canvasStoreImplementation = {
       setGeneratingDelta(-1);
       // 画布任务使用一次性会话；软删除会话但保留文件，避免左侧记录与后续上下文串联。
       try {
-        await deleteConversation(token, conversationID);
+        await deleteTaskConversation(token, conversationID);
       } catch {
         // 会话清理失败不影响已经完成的画布节点。
       }
@@ -2732,6 +2989,15 @@ const canvasStoreImplementation = {
       entries.push({ pendingRetry: pending });
     }
 
+    // 生成参数快照：用于产物脱线成素材节点后的元数据展示
+    const generation = generationMetaFor(sourceNode, {
+      prompt,
+      model: modelName,
+      resultCount,
+      mediaType,
+      operation: sourceNode.operation,
+      createdAt: startedAt ?? Date.now(),
+    });
     if (savingTargets.length > 0) {
       writeResultsIntoTargets(savingTargets, entries, {
         prompt,
@@ -2739,6 +3005,7 @@ const canvasStoreImplementation = {
         durationMs,
         durationSeconds: videoDuration,
         savePendingLabel: labels?.artifactSavePending,
+        generation,
       });
     } else {
       writeGenerateResults(sourceNode, entries, {
@@ -2747,6 +3014,7 @@ const canvasStoreImplementation = {
         durationMs,
         durationSeconds: videoDuration,
         savePendingLabel: labels?.artifactSavePending,
+        generation,
       });
     }
 
@@ -2857,7 +3125,7 @@ const canvasStoreImplementation = {
           completed,
         });
         try {
-          await deleteConversation(token, group.conversationID);
+          await deleteTaskConversation(token, group.conversationID);
         } catch {
           // 会话清理失败不影响恢复结果。
         }
@@ -2888,7 +3156,7 @@ const canvasStoreImplementation = {
       if (!assistant) {
         // 第③层：消息也不可得（会话丢失），标记中断
         markOutputTargetsError(group.outputIDs, labels?.nodeGenerationInterrupted ?? "");
-        await deleteConversation(token, group.conversationID).catch(() => undefined);
+        await deleteTaskConversation(token, group.conversationID);
         return;
       }
       await canvasStore.completeGeneration({
@@ -2901,7 +3169,7 @@ const canvasStoreImplementation = {
         completed: { assistantMessage: assistant },
       });
       try {
-        await deleteConversation(token, group.conversationID);
+        await deleteTaskConversation(token, group.conversationID);
       } catch {
         // 会话清理失败不影响恢复结果。
       }
@@ -2938,7 +3206,7 @@ const canvasStoreImplementation = {
           completed,
         });
         try {
-          await deleteConversation(token, node.conversationID);
+          await deleteTaskConversation(token, node.conversationID);
         } catch {
           // 会话清理失败不影响恢复结果。
         }
@@ -2971,7 +3239,7 @@ const canvasStoreImplementation = {
       if (!assistant) {
         // 第③层：消息也不可得（会话丢失），标记中断
         markGenerateNodeError(generateNodeID, labels?.nodeGenerationInterrupted ?? "");
-        await deleteConversation(token, node.conversationID).catch(() => undefined);
+        await deleteTaskConversation(token, node.conversationID);
         return;
       }
       await canvasStore.completeGeneration({
@@ -2983,7 +3251,7 @@ const canvasStoreImplementation = {
         completed: { assistantMessage: assistant },
       });
       try {
-        await deleteConversation(token, node.conversationID);
+        await deleteTaskConversation(token, node.conversationID);
       } catch {
         // 会话清理失败不影响恢复结果。
       }

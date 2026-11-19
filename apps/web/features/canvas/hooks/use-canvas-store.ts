@@ -7,7 +7,7 @@ import { parseCanvasState } from "@/features/canvas/model/canvas-persist";
 import { type CanvasStoreLabels, canvasStore } from "@/features/canvas/model/canvas-store";
 import type { CanvasNodeReference } from "@/features/canvas/model/canvas-types";
 import { getCanvasState, putCanvasState } from "@/shared/api/canvas-state";
-import { uploadFile } from "@/shared/api/file";
+import { updateFileLocked, uploadFile } from "@/shared/api/file";
 import { useAuthSession } from "@/shared/auth/auth-session-context";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 
@@ -78,6 +78,22 @@ export function useCanvasStore({
     };
     canvasStore.setLabels(labels);
   }, [t, tMediaStatus]);
+
+  // 画布素材锁定同步到文件库：锁定后的文件在文件列表标记为锁定，批量清理自动跳过
+  React.useEffect(() => {
+    if (!accessToken) {
+      canvasStore.setFileLockSync(null);
+      return;
+    }
+    canvasStore.setFileLockSync((fileIDs, locked) => {
+      for (const fileID of fileIDs) {
+        void updateFileLocked(accessToken, fileID, locked).catch(() => {
+          // 锁定同步失败不打断画布操作，文件库仍可在文件页手动调整
+        });
+      }
+    });
+    return () => canvasStore.setFileLockSync(null);
+  }, [accessToken]);
 
   // 刷新恢复：对持久化了运行状态的节点走三层兜底（挂流 → 查消息 → 标记中断）
   React.useEffect(() => {
@@ -326,6 +342,7 @@ export function useCanvasStore({
     updateGraphNode: canvasStore.updateGraphNode,
     ensureNodeImagePreview: canvasStore.ensureNodeImagePreview,
     adoptNodeIntoFrame: canvasStore.adoptNodeIntoFrame,
+    arrangeFrameMembers: canvasStore.arrangeFrameMembers,
     removeNode: canvasStore.removeNode,
     removeNodes: canvasStore.removeNodes,
     duplicateNodes: canvasStore.duplicateNodes,

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Box, Trash2 } from "lucide-react";
+import { Box, Download, FileArchive, Trash2, Upload } from "lucide-react";
 import { useTranslations } from "next-intl";
 
 import {
@@ -23,6 +23,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useLibrarySkillList } from "@/features/library/hooks/use-library-skill-list";
 import {
   hasSkillMarkdown,
@@ -33,6 +34,7 @@ import {
 } from "@/features/library/model/library-skill-list";
 import { cn } from "@/lib/utils";
 import type { SkillDTO } from "@/shared/api/skills-types";
+
 import { useDialogSnapshot } from "@/shared/hooks/use-dialog-snapshot";
 import { EMPTY_SKILL_FORM, SKILL_LIMITS, skillFormFromDTO, type SkillFormValue } from "@/entities/skill";
 
@@ -141,11 +143,17 @@ function SkillListSkeleton() {
 
 export const LibrarySkillList = React.forwardRef<LibrarySkillListHandle, { query: string }>(function LibrarySkillList({ query }, ref) {
   const t = useTranslations("library");
-  const { items, loading, saving, loadVisibleSkill, saveSkill, deleteSkill, toggleEnabled } = useLibrarySkillList();
+  const { items, loading, saving, skillFiles, loadVisibleSkill, loadMySkillFiles, saveSkill, deleteSkill, toggleEnabled, beginImport, previewImport, confirmImport: confirmSkillImport, downloadSkillFile } = useLibrarySkillList();
   const [form, setForm] = React.useState<SkillForm>(EMPTY_SKILL_FORM);
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [viewTarget, setViewTarget] = React.useState<SkillDTO | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<SkillDTO | null>(null);
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [zipFile, setZipFile] = React.useState<File | null>(null);
+  const [importStart, setImportStart] = React.useState<Awaited<ReturnType<typeof beginImport>>>(null);
+  const [selectedPath, setSelectedPath] = React.useState("");
+  const [importPreview, setImportPreview] = React.useState<Awaited<ReturnType<typeof previewImport>>>(null);
+  const [importing, setImporting] = React.useState(false);
   const stableViewTarget = useDialogSnapshot(viewTarget);
 
   const filteredItems = React.useMemo(
@@ -161,23 +169,72 @@ export const LibrarySkillList = React.forwardRef<LibrarySkillListHandle, { query
   React.useImperativeHandle(ref, () => ({ openCreate }), [openCreate]);
 
   const openSkill = React.useCallback(async (item: SkillListItem) => {
-    if (item.scope === "user") {
-      if (hasSkillMarkdown(item)) {
-        setForm(skillFormFromDTO(item));
-        setDialogOpen(true);
-      }
+    if (item.scope === "user" && hasSkillMarkdown(item)) {
+      setViewTarget(item);
+      await loadMySkillFiles(item.id);
       return;
     }
     const skill = await loadVisibleSkill(item.id);
     if (skill) {
       setViewTarget(skill);
     }
-  }, [loadVisibleSkill]);
+  }, [loadMySkillFiles, loadVisibleSkill]);
 
   const save = React.useCallback(
     () => saveSkill(form, () => setDialogOpen(false)),
     [form, saveSkill],
   );
+
+  const resetImport = React.useCallback(() => {
+    setImportOpen(false);
+    setImportStart(null);
+    setImportPreview(null);
+    setSelectedPath("");
+    setZipFile(null);
+  }, []);
+
+  const startImport = React.useCallback(async () => {
+    setImporting(true);
+    try {
+      const result = await beginImport(zipFile);
+      if (!result) return;
+      setImportStart(result);
+      if (result.paths.length === 1) {
+        setSelectedPath(result.paths[0]);
+        setImportPreview(await previewImport(result.token, result.paths[0]));
+      }
+    } catch {
+      // The hook reports request errors.
+    } finally {
+      setImporting(false);
+    }
+  }, [beginImport, previewImport, zipFile]);
+
+  const previewImportPath = React.useCallback(async (path: string) => {
+    if (!importStart) return;
+    setSelectedPath(path);
+    setImportPreview(null);
+    setImporting(true);
+    try {
+      setImportPreview(await previewImport(importStart.token, path));
+    } catch {
+      setImportPreview(null);
+    } finally {
+      setImporting(false);
+    }
+  }, [importStart, previewImport]);
+
+  const confirmImport = React.useCallback(async () => {
+    if (!importPreview) return;
+    setImporting(true);
+    try {
+      if (await confirmSkillImport(importPreview.token)) resetImport();
+    } catch {
+      // 请求错误已由 Hook 提示。
+    } finally {
+      setImporting(false);
+    }
+  }, [confirmSkillImport, importPreview, resetImport]);
 
   const confirmDelete = React.useCallback(async () => {
     if (!deleteTarget) return;
@@ -188,6 +245,12 @@ export const LibrarySkillList = React.forwardRef<LibrarySkillListHandle, { query
 
   return (
     <div className="mt-6 flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="mb-3 flex justify-end">
+        <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+          <Upload className="size-4" />
+          {t("importSkill")}
+        </Button>
+      </div>
       <div className="min-h-0 flex-1 overflow-hidden">
         {loading ? (
           <div className="h-full min-h-0 overflow-y-auto pr-2">
@@ -280,7 +343,7 @@ export const LibrarySkillList = React.forwardRef<LibrarySkillListHandle, { query
           <DialogHeightTransition contentClassName="max-h-[min(86vh,760px)]">
             <DialogHeader className="shrink-0 px-5 pb-3 pt-5">
               <DialogTitle>{stableViewTarget?.trigger || stableViewTarget?.title}</DialogTitle>
-              <DialogDescription>{t("skillViewDescription")}</DialogDescription>
+              <DialogDescription>{t(stableViewTarget?.scope === "user" ? "skillDialogDescription" : "skillViewDescription")}</DialogDescription>
             </DialogHeader>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-2">
               <div className="space-y-1">
@@ -295,11 +358,93 @@ export const LibrarySkillList = React.forwardRef<LibrarySkillListHandle, { query
                 <p className="text-xs text-muted-foreground">{t("skillMarkdown")}</p>
                 <Textarea value={stableViewTarget?.markdown || ""} className="h-64 resize-none overflow-y-auto [field-sizing:fixed]" readOnly />
               </div>
+              {stableViewTarget?.scope === "user" && skillFiles?.id === stableViewTarget.id && skillFiles.files.length > 0 ? (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground">{t("skillAttachments")}</p>
+                  <div className="divide-y rounded-md border">
+                    {skillFiles.files.map((file) => (
+                      <div key={file.path} className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
+                        <FileArchive className="size-4 shrink-0 text-muted-foreground" />
+                        <span className="min-w-0 flex-1 truncate">{file.path}</span>
+                        <span className="shrink-0 text-muted-foreground">{(file.sizeBytes / 1024).toFixed(1)} KB</span>
+                        <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0" aria-label={t("downloadSkillFile")} onClick={() => void downloadSkillFile(stableViewTarget.id, file)}>
+                          <Download className="size-4" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
             <DialogFooter className="shrink-0 px-5 py-3">
               <Button variant="ghost" onClick={() => setViewTarget(null)}>
                 {t("close")}
               </Button>
+              {stableViewTarget?.scope === "user" ? (
+                <Button onClick={() => {
+                  setForm(skillFormFromDTO(stableViewTarget));
+                  setViewTarget(null);
+                  setDialogOpen(true);
+                }}>
+                  {t("edit")}
+                </Button>
+              ) : null}
+            </DialogFooter>
+          </DialogHeightTransition>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={importOpen} onOpenChange={(open) => !importing && (open ? setImportOpen(true) : resetImport())}>
+        <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-[600px]">
+          <DialogHeightTransition contentClassName="max-h-[min(86vh,760px)]">
+            <DialogHeader className="shrink-0 px-5 pb-3 pt-5">
+              <DialogTitle>{t("importSkillTitle")}</DialogTitle>
+              <DialogDescription>{t("importSkillDescription")}</DialogDescription>
+            </DialogHeader>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-2">
+              {!importStart ? (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">{t("skillZipFile")}</p>
+                    <Input type="file" accept=".zip,application/zip" onChange={(event) => setZipFile(event.target.files?.[0] ?? null)} />
+                  </div>
+                  <p className="rounded-md bg-muted/45 px-3 py-2 text-xs leading-5 text-muted-foreground dark:bg-muted/35">
+                    {t("githubInstallViaChat")}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {importStart.paths.length > 1 ? (
+                    <div className="space-y-2">
+                      <p className="text-xs text-muted-foreground">{t("selectSkillDirectory")}</p>
+                      <Select value={selectedPath} disabled={importing} onValueChange={(value) => void previewImportPath(value)}>
+                        <SelectTrigger><SelectValue placeholder={t("selectSkillDirectory")} /></SelectTrigger>
+                        <SelectContent>{importStart.paths.map((path) => <SelectItem key={path} value={path}>{path}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </div>
+                  ) : null}
+                  {importPreview ? (
+                    <div className="space-y-3">
+                      <p className="break-all text-xs text-muted-foreground">
+                        {`ZIP · ${zipFile?.name ?? ""}`} · {importPreview.path}
+                      </p>
+                      <div className="space-y-1"><p className="text-xs text-muted-foreground">{t("name")}</p><Input value={importPreview.skill.title} readOnly /></div>
+                      <div className="space-y-1"><p className="text-xs text-muted-foreground">{t("promptDescription")}</p><Input value={importPreview.skill.description} readOnly /></div>
+                      <div className="space-y-1"><p className="text-xs text-muted-foreground">{t("skillMarkdown")}</p><Textarea value={importPreview.skill.markdown} className="h-52 resize-none overflow-y-auto [field-sizing:fixed] font-mono text-xs" readOnly /></div>
+                      {importPreview.warnings?.length ? <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">{importPreview.warnings.join("\n")}</div> : null}
+                      <div className="space-y-1"><p className="text-xs text-muted-foreground">{t("skillAttachments")}</p>{importPreview.files.map((file) => <p key={file.path} className="truncate text-xs text-muted-foreground">{file.path} · {(file.sizeBytes / 1024).toFixed(1)} KB</p>)}</div>
+                    </div>
+                  ) : null}
+                </>
+              )}
+            </div>
+            <DialogFooter className="shrink-0 px-5 py-3">
+              <Button variant="ghost" disabled={importing} onClick={resetImport}>{t("cancel")}</Button>
+              {!importStart ? (
+                <Button disabled={importing || !zipFile} onClick={() => void startImport()}>{importing ? t("importing") : t("continue")}</Button>
+              ) : (
+                <Button disabled={importing || !importPreview} onClick={() => void confirmImport()}>{importing ? t("importing") : t("confirmImport")}</Button>
+              )}
             </DialogFooter>
           </DialogHeightTransition>
         </DialogContent>

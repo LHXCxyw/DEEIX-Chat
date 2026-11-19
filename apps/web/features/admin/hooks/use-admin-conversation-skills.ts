@@ -3,10 +3,15 @@ import { useTranslations } from "next-intl";
 import { toast } from "sonner";
 
 import {
+  confirmAdminSkillImport,
   createAdminSkill,
   deleteAdminSkill,
   listAdminSkills,
+  previewAdminSkillImport,
+  startAdminSkillImportFromZip,
   updateAdminSkill,
+  type SkillImportPreview,
+  type SkillImportStart,
 } from "@/shared/api/skills";
 import type {
   PatchSkillRequest,
@@ -34,6 +39,13 @@ export function useAdminConversationSkills() {
   const [form, setForm] = React.useState<AdminSkillForm>(EMPTY_SKILL_FORM);
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [deleteTarget, setDeleteTarget] = React.useState<SkillDTO | null>(null);
+  // ZIP 导入：暂存 → 预览 → 确认，最终安装为全局内置技能
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [importStart, setImportStart] = React.useState<SkillImportStart | null>(null);
+  const [importPreview, setImportPreview] = React.useState<SkillImportPreview | null>(null);
+  const [importPath, setImportPath] = React.useState("");
+  const [importZip, setImportZip] = React.useState<File | null>(null);
+  const [importing, setImporting] = React.useState(false);
   const [, startTableTransition] = React.useTransition();
   const requestSeqRef = React.useRef(0);
   const requestControllerRef = React.useRef<AbortController | null>(null);
@@ -150,6 +162,80 @@ export function useAdminConversationSkills() {
     [accessToken, load, t],
   );
 
+  const resetImport = React.useCallback(() => {
+    setImportOpen(false);
+    setImportStart(null);
+    setImportPreview(null);
+    setImportPath("");
+    setImportZip(null);
+    setImporting(false);
+  }, []);
+
+  const openImport = React.useCallback(() => {
+    setImportOpen(true);
+  }, []);
+
+  // 选择 ZIP 后先清空旧预览，避免沿用上一个包的确认令牌
+  const selectImportZip = React.useCallback((file: File | null) => {
+    setImportZip(file);
+    setImportStart(null);
+    setImportPreview(null);
+    setImportPath("");
+  }, []);
+
+  const previewImportPath = React.useCallback(async (path: string) => {
+    if (!importStart) {
+      return;
+    }
+    setImportPath(path);
+    setImporting(true);
+    try {
+      setImportPreview(await previewAdminSkillImport(accessToken, importStart.token, path));
+    } catch (error) {
+      setImportPreview(null);
+      toast.error(t("toast.skillImportFailed"), { description: resolveAdminErrorMessage(error) });
+    } finally {
+      setImporting(false);
+    }
+  }, [accessToken, importStart, t]);
+
+  const startImport = React.useCallback(async () => {
+    if (!importZip) {
+      return;
+    }
+    setImporting(true);
+    try {
+      const start = await startAdminSkillImportFromZip(accessToken, importZip);
+      setImportStart(start);
+      const firstPath = start.paths[0];
+      if (firstPath) {
+        setImportPath(firstPath);
+        setImportPreview(await previewAdminSkillImport(accessToken, start.token, firstPath));
+      }
+    } catch (error) {
+      toast.error(t("toast.skillImportFailed"), { description: resolveAdminErrorMessage(error) });
+    } finally {
+      setImporting(false);
+    }
+  }, [accessToken, importZip, t]);
+
+  const confirmImport = React.useCallback(async () => {
+    if (!importPreview) {
+      return;
+    }
+    setImporting(true);
+    try {
+      await confirmAdminSkillImport(accessToken, importPreview.token);
+      await load();
+      toast.success(t("toast.skillImported"));
+      resetImport();
+    } catch (error) {
+      toast.error(t("toast.skillImportFailed"), { description: resolveAdminErrorMessage(error) });
+    } finally {
+      setImporting(false);
+    }
+  }, [accessToken, importPreview, load, resetImport, t]);
+
   const confirmDelete = React.useCallback(async () => {
     if (!deleteTarget) {
       return;
@@ -185,6 +271,18 @@ export function useAdminConversationSkills() {
     form,
     dialogOpen,
     deleteTarget,
+    importOpen,
+    importStart,
+    importPreview,
+    importPath,
+    importZip,
+    importing,
+    openImport,
+    resetImport,
+    selectImportZip,
+    previewImportPath,
+    startImport,
+    confirmImport,
     setPage,
     setPageSize,
     setQuery,

@@ -18,9 +18,11 @@ const KNOWLEDGE_BASE_PAGE_SIZE = 50;
 export function useChatKnowledgeBaseCatalog({
   selectedIDs,
   onChange,
+  active = true,
 }: {
   selectedIDs: string[];
   onChange: (ids: string[]) => void;
+  active?: boolean;
 }) {
   const t = useTranslations("chat.composer");
   const [open, setOpen] = React.useState(false);
@@ -106,14 +108,14 @@ export function useChatKnowledgeBaseCatalog({
   }, []);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || !active) return;
     setLoading(true);
     const timer = window.setTimeout((): void => void loadCatalog(query.trim(), 1), 200);
     return () => {
       window.clearTimeout(timer);
       requestControllerRef.current?.abort();
     };
-  }, [loadCatalog, open, query]);
+  }, [active, loadCatalog, open, query]);
 
   const handleOpenChange = React.useCallback((nextOpen: boolean) => {
     setOpen(nextOpen);

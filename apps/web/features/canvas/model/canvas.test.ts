@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { canConnectGraphNodes, createUserPromptTemplate, gatherGraphGenerateInputs, graphEdgeMidpoint, graphEdgePath, graphMediaCompatible, graphNodePorts, graphPortCanvasPosition, isGraphPortCompatibleTarget, isPromptGraphNode, loadPromptTemplates, promptNodeTruncated } from "./canvas-graph.ts";
 import { editorSizeOptions, modelCanvasMediaType, resolveCanvasMediaRoute, resolveCanvasVideoControls } from "./canvas-image-options.ts";
-import { activeElasticDecorationForElement, canvasElementIDsCarriedByDecoration, canvasElementIDsCarriedByFrame, canvasElementIDsInRegion, elasticCanvasBounds, frameFitBounds, frameUnionBounds, isCanvasElementCenterInside, isCanvasElementInside, nextCanvasVersion, refitFrameDecorations, selectedNodeIDsForFilter, shouldDetachElasticBoundary, stableFrameIDForElement, trappedFocusIndex, viewportForCanvasKey } from "./canvas-interactions.ts";
+import { activeElasticDecorationForElement, canvasElementIDsCarriedByDecoration, canvasElementIDsCarriedByFrame, canvasElementIDsInRegion, elasticCanvasBounds, frameClearanceOffset, frameFitBounds, frameUnionBounds, isCanvasElementCenterInside, isCanvasElementInside, liftFramesAboveHeader, nextCanvasVersion, refitFrameDecorations, selectedNodeIDsForFilter, shouldDetachElasticBoundary, stableFrameIDForElement, trappedFocusIndex, viewportForCanvasKey } from "./canvas-interactions.ts";
 import { clampViewportScale, legacyNodeToGraphNodes, parseCanvasState, restoreEdges, restoreGraphNodes, stringifyCanvasState, toPersistedEdges, toPersistedGraphNodes, toPersistedNodes, zoomViewportAt } from "./canvas-persist.ts";
-import { CANVAS_MAX_SCALE, CANVAS_MIN_SCALE, type GraphEdge, type GraphNode, PROMPT_MAX_LENGTH } from "./canvas-types.ts";
+import { CANVAS_MAX_SCALE, CANVAS_MIN_SCALE, GRAPH_NODE_SIZES, type GraphEdge, type GraphNode, graphNodeSize, PROMPT_MAX_LENGTH } from "./canvas-types.ts";
 
 test("将 v2 旧画布状态迁移为 v4 图节点 schema", () => {
   const restored = parseCanvasState(JSON.stringify({
@@ -225,12 +225,13 @@ test("Frame 回弹：成员减少时收缩回剩余内容包围盒", () => {
   ];
   const refitted = refitFrameDecorations(before, after, [frame]);
   assert.equal(refitted[0]?.x, 176);
-  assert.equal(refitted[0]?.y, 176);
+  // 顶部内边距额外预留 48px 表头，成员不再压住组表头
+  assert.equal(refitted[0]?.y, 128);
   assert.equal(refitted[0]?.width, 198);
-  assert.equal(refitted[0]?.height, 168);
+  assert.equal(refitted[0]?.height, 216);
 });
 
-test("Frame 扩展：成员增加时仅向外扩展容纳新内容", () => {
+test("Frame 扩展：成员增加后贴合全部内容包围盒", () => {
   const frame = { id: "frame", kind: "frame" as const, x: 0, y: 0, width: 400, height: 400, title: "", text: "", color: "indigo", createdAt: 0 };
   const before = [{ id: "a", x: 40, y: 60, width: 100, height: 100, frameID: "frame" }];
   const after = [
@@ -239,10 +240,29 @@ test("Frame 扩展：成员增加时仅向外扩展容纳新内容", () => {
     { id: "b", x: 500, y: 500, width: 100, height: 100, frameID: "frame" },
   ];
   const refitted = refitFrameDecorations(before, after, [frame]);
-  assert.equal(refitted[0]?.x, 0);
-  assert.equal(refitted[0]?.y, 0);
-  assert.equal(refitted[0]?.width, 624);
-  assert.equal(refitted[0]?.height, 624);
+  // 边框贴合内容：左 40-24、上 60-24-48、右/下 600+24
+  assert.equal(refitted[0]?.x, 16);
+  assert.equal(refitted[0]?.y, -12);
+  assert.equal(refitted[0]?.width, 608);
+  assert.equal(refitted[0]?.height, 636);
+});
+
+test("Frame 贴合：成员仅在组内移动时边框同步收拢", () => {
+  const frame = { id: "frame", kind: "frame" as const, x: 0, y: 0, width: 800, height: 800, title: "", text: "", color: "indigo", createdAt: 0 };
+  // 成员归属不变（同一组），但位置被整理到更紧凑的区域
+  const before = [
+    { id: "a", x: 40, y: 60, width: 100, height: 100, frameID: "frame" },
+    { id: "b", x: 200, y: 200, width: 100, height: 100, frameID: "frame" },
+  ];
+  const after = [
+    { id: "a", x: 60, y: 80, width: 100, height: 100, frameID: "frame" },
+    { id: "b", x: 220, y: 220, width: 100, height: 100, frameID: "frame" },
+  ];
+  const refitted = refitFrameDecorations(before, after, [frame]);
+  assert.equal(refitted[0]?.x, 36);
+  assert.equal(refitted[0]?.y, 8);
+  assert.equal(refitted[0]?.width, 308);
+  assert.equal(refitted[0]?.height, 336);
 });
 
 test("Frame 回弹跳过锁定与折叠的 Frame 且成员清空时回弹到最小尺寸", () => {
@@ -265,13 +285,52 @@ test("Frame 边界辅助：成员包围盒与仅向外扩展", () => {
     { id: "a", x: 40, y: 60, width: 100, height: 100 },
     { id: "b", x: 200, y: 200, width: 100, height: 100 },
   ];
+  // 顶部内边距为 24px 间距 + 48px 表头
   const fitted = frameFitBounds(members, 24);
-  assert.deepEqual(fitted, { x: 16, y: 36, width: 308, height: 288 });
+  assert.deepEqual(fitted, { x: 16, y: -12, width: 308, height: 336 });
 
   const frame = { x: 0, y: 0, width: 400, height: 400 };
   // 成员 c 仅向右与向上越界（垂直方向仍在 Frame 内），底部保持不变
   const union = frameUnionBounds(frame, [{ id: "c", x: 500, y: -20, width: 50, height: 50 }], 24);
-  assert.deepEqual(union, { x: 0, y: -44, width: 574, height: 444 });
+  assert.deepEqual(union, { x: 0, y: -92, width: 574, height: 492 });
+});
+
+test("组自动整理后按最小位移避开相邻组", () => {
+  const frame = { x: 0, y: 0, width: 200, height: 200 };
+  assert.deepEqual(frameClearanceOffset(frame, []), { dx: 0, dy: 0 });
+  assert.deepEqual(
+    frameClearanceOffset(frame, [{ x: 400, y: 0, width: 100, height: 100 }], 32),
+    { dx: 0, dy: 0 },
+  );
+  // 与右侧相邻组重叠：向左让出 32px 间距的最小位移
+  assert.deepEqual(
+    frameClearanceOffset(frame, [{ x: 180, y: 0, width: 100, height: 100 }], 32),
+    { dx: -52, dy: 0 },
+  );
+});
+
+test("参考图节点按图片宽高比自适应尺寸，仅受最大尺寸限制", () => {
+  // 横图：宽度顶到 360，高度按比例缩放后再叠加 32px 名称条
+  const wide = graphNodeSize({ kind: "image", imageWidth: 1600, imageHeight: 900 });
+  assert.equal(wide.width, 360);
+  assert.equal(wide.height, 203 + 32);
+  // 竖图：高度顶到 320
+  const tall = graphNodeSize({ kind: "image", imageWidth: 800, imageHeight: 1600 });
+  assert.equal(tall.width, 160);
+  assert.equal(tall.height, 320 + 32);
+  // 未测量到图片尺寸时沿用注册表占位尺寸
+  assert.deepEqual(graphNodeSize({ kind: "image" }), GRAPH_NODE_SIZES.image);
+});
+
+test("组表头修复：成员侵入表头时向上扩展 Frame，不移动内容", () => {
+  const frame = { id: "frame", kind: "frame" as const, x: 0, y: 100, width: 400, height: 300, title: "", text: "", color: "indigo", createdAt: 0 };
+  const members = [{ id: "a", x: 40, y: 110, width: 100, height: 100, frameID: "frame" }];
+  const lifted = liftFramesAboveHeader(members, [frame]);
+  // 成员顶部 110 - 24 间距 - 48 表头 = 38
+  assert.equal(lifted[0]?.y, 38);
+  assert.equal(lifted[0]?.height, 362);
+  // 已经留出表头空间的 Frame 保持原位
+  assert.equal(liftFramesAboveHeader(members, [{ ...frame, y: 20, height: 380 }])[0]?.y, 20);
 });
 
 test("组归属与折叠状态可持久化恢复，旧分区装饰在读取时被丢弃", () => {
@@ -368,6 +427,35 @@ test("图节点 v4 序列化与解析往返保留节点与连线", () => {
   const output = restoredNodes.find((node) => node.id === "o1");
   assert.ok(output && output.kind === "output");
   assert.equal(output.fileID, "file-1");
+});
+
+test("生成脱线的图片素材持久化往返保留生成参数", () => {
+  const nodes = [{
+    id: "img-gen", kind: "image" as const, x: 10, y: 20, createdAt: 1,
+    reference: { fileID: "f1", fileName: "a.png", mimeType: "image/png", sizeBytes: 128 },
+    generation: {
+      prompt: "海边日落", model: "model-a", options: { aspect_ratio: "16:9", n: 2 },
+      resultCount: 2, mediaType: "image" as const, operation: "generate" as const,
+      createdAt: 1_700_000_000_000, sourceGenerateID: "g1",
+    },
+  }];
+  const viewport = { x: 0, y: 0, scale: 1 };
+  const roundTripped = parseCanvasState(stringifyCanvasState({
+    version: 4, projectName: "graph", activeCanvasID: "c1", conversationID: null,
+    selectedModelName: null, pointerMode: "pan", viewport, imageOptions: {},
+    canvases: [{
+      id: "c1", name: "C1", viewport, nodes: [],
+      graphNodes: toPersistedGraphNodes(nodes), edges: [],
+      decorations: [], bookmarks: [], createdAt: 1, updatedAt: 1,
+    }],
+  }));
+  const restored = restoreGraphNodes(roundTripped?.graphNodes ?? [])[0];
+  assert.ok(restored && restored.kind === "image");
+  assert.equal(restored.generation?.prompt, "海边日落");
+  assert.deepEqual(restored.generation?.options, { aspect_ratio: "16:9", n: 2 });
+  assert.equal(restored.generation?.resultCount, 2);
+  assert.equal(restored.generation?.createdAt, 1_700_000_000_000);
+  assert.equal(restored.generation?.sourceGenerateID, "g1");
 });
 
 test("v3 旧图像节点迁移为输出节点并保留图像元数据", () => {

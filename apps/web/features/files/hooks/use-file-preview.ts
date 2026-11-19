@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useLocalizedErrorMessage } from "@/i18n/use-localized-error";
 import { fetchFileContent } from "@/shared/api/file";
 import type { FileObjectDTO } from "@/shared/api/file-types";
+import { requestDirectURLs } from "@/shared/lib/file-direct-url";
 
 import type { FilePreviewKind } from "@/features/files/types/files";
 import { isFileReady, isImageFile, isReadableTextContent, resolveFileExtension, resolveFilePreviewKind } from "@/entities/file";
@@ -89,6 +90,27 @@ export function useFilePreview({ file, getAccessToken }: UseFilePreviewOptions) 
 
     void (async () => {
       try {
+        // 媒体文件不需要字节：直链可用时直接交给 <img>/<video> 渲染。
+        if (isImageFile(file)) {
+          const direct = await requestDirectURLs(file.fileID);
+          if (direct.contentURL) {
+            if (cancelled || controller.signal.aborted) {
+              return;
+            }
+            setPreview({
+              status: "ready",
+              kind: "image",
+              objectURL: direct.contentURL,
+              textContent: null,
+              contentType: file.mimeType,
+              contentLength: file.sizeBytes,
+              extension: resolveFileExtension(file.fileName),
+              isImage: true,
+            });
+            return;
+          }
+        }
+
         const accessToken = await getAccessToken();
         if (!accessToken) {
           throw new Error(t("viewAfterLogin"));

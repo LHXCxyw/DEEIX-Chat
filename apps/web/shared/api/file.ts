@@ -234,6 +234,24 @@ export async function updateFileRagOptOut(
   );
 }
 
+// 文件级锁定：锁定后禁止删除，批量清理与全选会自动跳过。
+export async function updateFileLocked(
+  accessToken: string,
+  fileID: string,
+  locked: boolean,
+): Promise<FileObjectDTO> {
+  const result = await authedRequest<FileObjectDTO>(
+    `/api/v1/files/${pathParam(fileID)}`,
+    {
+      method: "PATCH",
+      accessToken,
+      body: { locked },
+    },
+    true,
+  );
+  return withDisplayFileName(result);
+}
+
 export async function fetchFileContent(
   accessToken: string,
   fileID: string,
@@ -251,6 +269,32 @@ export async function fetchFileContent(
   );
 
   return readFileContentResponse(response);
+}
+
+// 媒体文件对象直链：由对象存储签发，可被 <img>/<video> 直接加载。
+export type FileDirectURLsDTO = {
+  contentURL?: string;
+  thumbnailURL?: string;
+};
+
+// 批量换取媒体直链；后端未配置对象存储直连能力时返回空对象。
+export async function fetchFileDirectURLs(
+  accessToken: string,
+  fileIDs: string[],
+): Promise<Record<string, FileDirectURLsDTO>> {
+  if (fileIDs.length === 0) {
+    return {};
+  }
+  const result = await authedRequest<{ items?: Record<string, FileDirectURLsDTO> }>(
+    "/api/v1/files/direct-urls",
+    {
+      method: "POST",
+      accessToken,
+      body: { fileIDs },
+    },
+    true,
+  );
+  return result.items ?? {};
 }
 
 export async function fetchSharedFileContent(

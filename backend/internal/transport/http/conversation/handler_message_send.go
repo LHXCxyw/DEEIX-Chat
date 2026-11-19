@@ -685,6 +685,9 @@ func (h *Handler) ResumeMessageGenerationStream(c *gin.Context) {
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
+	// 续传在无回放事件时可能长时间静默，先把响应头写出去，
+	// 避免前置代理按"等待响应头超时"断连后又触发下一轮续传。
+	c.Writer.Flush()
 
 	isTerminal := func(payload map[string]any) bool {
 		eventType, _ := payload["type"].(string)

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { cn } from "@/lib/utils";
+import { readCachedDirectURLs, requestDirectURLs } from "@/shared/lib/file-direct-url";
 import { loadThumbnailURL, readCachedThumbnailURL, resolveSignedThumbnailURL } from "@/shared/lib/file-thumbnail";
 
 type FileThumbnailProps = {
@@ -14,15 +15,23 @@ type FileThumbnailProps = {
 };
 
 // 懒加载图片缩略图：进入视口（含预加载边距）才加载。
-// 优先签名直连（<img> 由 HTTP/CDN 缓存），否则鉴权 fetch 全量（并发受限）。
-// 加载失败时保持空容器，由调用方决定回退展示。
+// 优先对象直链（<img> 由 HTTP/边缘缓存），直链不可用或加载失败时回退鉴权 fetch。
 export function FileThumbnail({ fileID, alt, className, signedURL }: FileThumbnailProps) {
   const [objectURL, setObjectURL] = React.useState<string | null>(() => readCachedThumbnailURL(fileID));
-  const [visible, setVisible] = React.useState(Boolean(signedURL) || objectURL !== null);
+  const [directURL, setDirectURL] = React.useState<string | null>(
+    () => readCachedDirectURLs(fileID)?.thumbnailURL ?? null,
+  );
+  // 直链被拒后不再重试，避免"失败→清空→重新取回同一地址"的循环。
+  const [directFailed, setDirectFailed] = React.useState(false);
+  // 直链结论未知前不启动鉴权取字节，否则会与直链并行把整份原图拉一遍。
+  const [directResolved, setDirectResolved] = React.useState(false);
+  const [visible, setVisible] = React.useState(
+    Boolean(signedURL) || objectURL !== null || directURL !== null,
+  );
   const containerRef = React.useRef<HTMLSpanElement | null>(null);
 
   React.useEffect(() => {
-    if (objectURL || signedURL) {
+    if (objectURL || directURL || signedURL) {
       return;
     }
     const element = containerRef.current;
@@ -44,10 +53,40 @@ export function FileThumbnail({ fileID, alt, className, signedURL }: FileThumbna
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [objectURL, signedURL]);
+  }, [objectURL, directURL, signedURL]);
 
   React.useEffect(() => {
-    if (!visible || objectURL || signedURL) {
+    if (!visible || signedURL) {
+      return;
+    }
+    if (directFailed || directURL) {
+      setDirectResolved(true);
+      return;
+    }
+    let cancelled = false;
+    setDirectResolved(false);
+    void requestDirectURLs(fileID)
+      .then((urls) => {
+        if (cancelled) {
+          return;
+        }
+        if (urls.thumbnailURL) {
+          setDirectURL(urls.thumbnailURL);
+        }
+        setDirectResolved(true);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDirectResolved(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, directURL, directFailed, signedURL, fileID]);
+
+  React.useEffect(() => {
+    if (!visible || objectURL || directURL || signedURL || !directResolved) {
       return;
     }
     let cancelled = false;
@@ -61,13 +100,26 @@ export function FileThumbnail({ fileID, alt, className, signedURL }: FileThumbna
     return () => {
       cancelled = true;
     };
-  }, [visible, objectURL, signedURL, fileID]);
+  }, [visible, objectURL, directURL, directResolved, signedURL, fileID]);
 
-  const src = signedURL ? resolveSignedThumbnailURL(signedURL) : objectURL;
+  const src = signedURL ? resolveSignedThumbnailURL(signedURL) : (directURL ?? objectURL);
 
   return (
     <span ref={containerRef} aria-hidden="true" className={cn("block overflow-hidden rounded-[inherit]", className)}>
-      {src ? <img src={src} alt={alt} className="size-full object-cover" /> : null}
+      {src ? (
+        <img
+          src={src}
+          alt={alt}
+          className="size-full object-cover"
+          onError={() => {
+            // 直链过期或被边缘拒绝时回到鉴权通道，避免列表出现破图。
+            if (directURL) {
+              setDirectURL(null);
+              setDirectFailed(true);
+            }
+          }}
+        />
+      ) : null}
     </span>
   );
 }

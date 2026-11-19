@@ -161,6 +161,16 @@
       }
     }
   },
+  "newConversationPrompt": {
+    "trigger": "System prompt",
+    "triggerSet": "System prompt · set",
+    "title": "System prompt for the new conversation",
+    "description": "This conversation-level system prompt is written when the new conversation is created. Leave it empty to use the global default; you can still change it from the title menu afterwards.",
+    "placeholder": "Enter the system prompt the new conversation should follow…",
+    "count": "{count}/20000",
+    "saved": "Saved. It will apply when the new conversation is created.",
+    "cleared": "Cleared. The new conversation will use the global default."
+  },
   "labelMenu": {
     "actions": "Conversation actions",
     "star": "Star",

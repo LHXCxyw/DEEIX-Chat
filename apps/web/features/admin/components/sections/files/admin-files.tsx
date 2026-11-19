@@ -1,10 +1,11 @@
 "use client";
 
-import { Save } from "lucide-react";
+import { Loader2, PlugZap, Save } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useTranslations } from "next-intl";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
+import { testAdminStorage } from "@/features/admin/api/settings";
 import { useAdminFilesEmbeddingStatus } from "@/features/admin/hooks/use-admin-files-embedding-status";
 import { useAdminFilesSettings } from "@/features/admin/hooks/use-admin-files-settings";
 import {
@@ -35,6 +36,7 @@ import {
   SettingsFieldEditor,
   type SettingsFieldServiceRuntime,
 } from "../../shared/settings-runtime-panel";
+import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 import { FilesEmbeddingStatusPanel } from "./files-embedding-status";
 
 function resolveMinerUFileTypeOptionMeta(value: string, label: string, settingsMap: Record<string, string>) {
@@ -122,6 +124,28 @@ export function AdminFilesPage() {
     void handleSaveGroup(group);
   }, [handleSaveGroup]);
 
+  // 存储连接自检：保存存储设置后验证凭据、endpoint 与 bucket 是否真的可用。
+  const [storageTest, setStorageTest] = React.useState<{
+    state: "idle" | "testing" | "ok" | "fail";
+    detail?: string;
+  }>({ state: "idle" });
+  const handleTestStorage = React.useCallback(async () => {
+    setStorageTest({ state: "testing" });
+    try {
+      const accessToken = await resolveAccessToken();
+      if (!accessToken) {
+        throw new Error(t("storage.sessionExpired"));
+      }
+      const result = await testAdminStorage(accessToken);
+      setStorageTest({ state: result.ok ? "ok" : "fail", detail: result.detail ?? "" });
+    } catch (error) {
+      setStorageTest({
+        state: "fail",
+        detail: error instanceof Error ? error.message : "",
+      });
+    }
+  }, [t]);
+
   const minerUMIMEHint = React.useMemo(() => {
     if ((settingsMap["extract.engine"] ?? "") !== EXTRACT_ENGINE_POLICIES.MINERU) {
       return null;
@@ -160,12 +184,44 @@ export function AdminFilesPage() {
               <SettingsSection
                 title={t(`groups.${group.key}.title`)}
                 actions={
-                  visibleFields.some((field) => dirtyFieldIDs.has(resolveFieldID(field))) ? (
-                    <Button type="button" size="sm" disabled={loading || saving} onClick={() => requestSaveGroup(group)}>
-                      <Save className="size-3.5" />
-                      {tActions("save")}
-                    </Button>
-                  ) : null
+                  <div className="flex items-center gap-2">
+                    {group.key === "storageBackend" ? (
+                      <>
+                        {storageTest.state === "ok" || storageTest.state === "fail" ? (
+                          <span
+                            className={
+                              storageTest.state === "ok"
+                                ? "max-w-[18rem] truncate text-[11px] text-emerald-600 dark:text-emerald-400"
+                                : "max-w-[18rem] truncate text-[11px] text-destructive"
+                            }
+                            title={storageTest.detail}
+                          >
+                            {storageTest.detail || t("storage.testOk")}
+                          </span>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={loading || saving || storageTest.state === "testing"}
+                          onClick={() => void handleTestStorage()}
+                        >
+                          {storageTest.state === "testing" ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <PlugZap className="size-3.5" />
+                          )}
+                          {t("storage.testConnection")}
+                        </Button>
+                      </>
+                    ) : null}
+                    {visibleFields.some((field) => dirtyFieldIDs.has(resolveFieldID(field))) ? (
+                      <Button type="button" size="sm" disabled={loading || saving} onClick={() => requestSaveGroup(group)}>
+                        <Save className="size-3.5" />
+                        {tActions("save")}
+                      </Button>
+                    ) : null}
+                  </div>
                 }
               >
 

@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/tooltip";
 import type { NavigationItem, ShortcutKey } from "@/features/shell/types/navigation";
 import { cn } from "@/lib/utils";
+import { scheduleForcedNavigation } from "@/shared/lib/force-navigation";
 import { platformModifierLabel } from "@/shared/lib/platform-shortcuts";
 
 function ShortcutGlyph({
@@ -159,8 +160,14 @@ export function NavMainItem({
               <Link
                 href={item.href}
                 prefetch={false}
-                onClick={() => {
+                onClick={(event) => {
                   if (isMobile) onCloseMobileSidebar();
+                  // 修饰键点击走浏览器默认行为（新标签页等），不做强制跳转
+                  if (event.defaultPrevented || event.button !== 0 ||
+                    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                    return;
+                  }
+                  scheduleForcedNavigation(item.href);
                 }}
               >
                 {itemContent}

@@ -174,6 +174,12 @@ func TestDeleteAccountHardRemovesUserScopedAssociations(t *testing.T) {
 	if err = db.Create(&skill).Error; err != nil {
 		t.Fatalf("seed user skill: %v", err)
 	}
+	if err = db.Create(&models.SkillFile{SkillID: skill.ID, Path: "file.txt", SizeBytes: 1, Content: []byte("x")}).Error; err != nil {
+		t.Fatalf("seed skill file: %v", err)
+	}
+	if err = db.Create(&models.SkillImportSnapshot{OwnerUserID: user.ID, TokenHash: "pending", ExpiresAt: time.Now().Add(time.Minute), Payload: []byte("{}")}).Error; err != nil {
+		t.Fatalf("seed skill import: %v", err)
+	}
 	if err = db.Create(&models.ConversationProjectMCPTool{ProjectID: project.ID, ToolID: 7}).Error; err != nil {
 		t.Fatalf("seed project MCP association: %v", err)
 	}
@@ -248,6 +254,8 @@ func TestDeleteAccountHardRemovesUserScopedAssociations(t *testing.T) {
 		"project Skill associations":          &models.ConversationProjectSkill{},
 		"project knowledge base associations": &models.ConversationProjectKnowledgeBase{},
 		"user Skills":                         &models.Skill{},
+		"user skill files":                    &models.SkillFile{},
+		"user skill import snapshots":         &models.SkillImportSnapshot{},
 		"knowledge base files":                &models.KnowledgeBaseFile{},
 	} {
 		if err = db.Model(item).Count(&count).Error; err != nil {

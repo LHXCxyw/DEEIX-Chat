@@ -313,6 +313,10 @@ func (h *Handler) streamMediaTask(
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
+	// 立即把响应头写出去：图片生成在首个业务事件或心跳前可能有数十秒静默，
+	// 若此时头部仍未发出，前置代理的"等待响应头"超时会把连接掐断，
+	// 浏览器端表现为网络错误，而服务端生成其实仍在继续。
+	c.Writer.Flush()
 
 	var clientDisconnected atomic.Bool
 	// 心跳与业务事件共用同一写出路径：ResponseWriter 不支持并发写，必须串行化

@@ -1110,3 +1110,36 @@ html[data-branding-pending] body {
     color: #fff;
   }
 }
+
+/* 画布生成中的等待背景：多层柔光缓慢漂移，形成持续流动的渐变，不干扰上层进度条与文案 */
+@keyframes canvas-generating-drift {
+  0% {
+    background-position: 0% 0%, 100% 10%, 50% 100%;
+  }
+  50% {
+    background-position: 60% 40%, 40% 70%, 30% 20%;
+  }
+  100% {
+    background-position: 100% 100%, 0% 0%, 70% 0%;
+  }
+}
+
+@layer utilities {
+  .canvas-generating-aurora {
+    background-color: var(--card);
+    /* 紫 / 青 / 品红三层高饱和柔光，避免等待态只剩灰白渐变 */
+    background-image:
+      radial-gradient(85% 85% at 15% 15%, color-mix(in oklab, oklch(0.66 0.24 300) 58%, transparent), transparent 70%),
+      radial-gradient(80% 80% at 85% 10%, color-mix(in oklab, oklch(0.78 0.15 195) 55%, transparent), transparent 72%),
+      radial-gradient(95% 95% at 50% 100%, color-mix(in oklab, oklch(0.72 0.21 350) 52%, transparent), transparent 74%);
+    background-size: 190% 190%;
+    background-repeat: no-repeat;
+    animation: canvas-generating-drift 12s ease-in-out infinite alternate;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .canvas-generating-aurora {
+      animation: none;
+    }
+  }
+}

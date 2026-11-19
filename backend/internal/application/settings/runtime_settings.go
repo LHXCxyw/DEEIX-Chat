@@ -99,6 +99,42 @@ func rawText(value string, _ string) string {
 	return value
 }
 
+// inheritSettingValue 是"沿用部署配置"的哨兵值：带此值的配置项不覆盖运行时字段。
+const inheritSettingValue = "inherit"
+
+// applyStorageBackend 只在显式选择 local/s3 时覆盖后端；inherit 表示沿用部署配置，
+// 避免后台默认值把 env/YAML 中的存储选择改回本地磁盘。
+func applyStorageBackend(cfg *config.Config, value string) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "local":
+		cfg.StorageBackend = "local"
+	case "s3":
+		cfg.StorageBackend = "s3"
+	}
+}
+
+// applyOptionalText 忽略空值，使"留空"表示沿用部署配置（env/YAML）而不是清空。
+func applyOptionalText(field func(*config.Config) *string) func(*config.Config, string) {
+	return func(cfg *config.Config, value string) {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return
+		}
+		*field(cfg) = trimmed
+	}
+}
+
+// applyOptionalBool 忽略空值，非空时按布尔解析，解析失败保留原值。
+func applyOptionalBool(field func(*config.Config) *bool) func(*config.Config, string) {
+	return func(cfg *config.Config, value string) {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return
+		}
+		*field(cfg) = toBool(trimmed, *field(cfg))
+	}
+}
+
 func trimmedText(value string, _ string) string {
 	return strings.TrimSpace(value)
 }

@@ -145,7 +145,30 @@ export type CanvasPromptEnhancement = {
   video: string;
   // 用于重写提示词的文本模型（platformModelName）；空值表示尚未配置
   model: string | null;
+  // 优化时加载的技能 ID：按技能说明针对内容做定向优化；空数组表示仅用模型
+  skillIDs: number[];
 };
+
+// 提示词优化可加载的技能上限：与临时对话按轮技能选择上限保持同一量级
+export const MAX_PROMPT_ENHANCEMENT_SKILLS = 8;
+
+function normalizeEnhancementSkillIDs(value: unknown): number[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<number>();
+  for (const item of value) {
+    const id = typeof item === "number" && Number.isFinite(item) ? Math.trunc(item) : 0;
+    if (id <= 0 || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    if (seen.size >= MAX_PROMPT_ENHANCEMENT_SKILLS) {
+      break;
+    }
+  }
+  return [...seen];
+}
 
 export const DEFAULT_IMAGE_PROMPT_ENHANCEMENT =
   "主体清晰，构图完整，光影自然，材质细节丰富，色彩协调，高质量画面质感";
@@ -170,6 +193,7 @@ function defaultPromptEnhancement(): CanvasPromptEnhancement {
     image: DEFAULT_IMAGE_PROMPT_ENHANCEMENT,
     video: DEFAULT_VIDEO_PROMPT_ENHANCEMENT,
     model: null,
+    skillIDs: [],
   };
 }
 
@@ -188,6 +212,7 @@ export function loadPromptEnhancement(): CanvasPromptEnhancement {
       image: typeof record.image === "string" && record.image.trim() ? record.image.trim() : DEFAULT_IMAGE_PROMPT_ENHANCEMENT,
       video: typeof record.video === "string" && record.video.trim() ? record.video.trim() : DEFAULT_VIDEO_PROMPT_ENHANCEMENT,
       model: typeof record.model === "string" && record.model.trim() ? record.model.trim() : null,
+      skillIDs: normalizeEnhancementSkillIDs(record.skillIDs),
     };
   } catch {
     return defaultPromptEnhancement();
@@ -203,6 +228,7 @@ export function savePromptEnhancement(next: CanvasPromptEnhancement): void {
       image: next.image.trim() || DEFAULT_IMAGE_PROMPT_ENHANCEMENT,
       video: next.video.trim() || DEFAULT_VIDEO_PROMPT_ENHANCEMENT,
       model: next.model?.trim() || null,
+      skillIDs: normalizeEnhancementSkillIDs(next.skillIDs),
     }));
   } catch {
     // 存储失败时静默降级

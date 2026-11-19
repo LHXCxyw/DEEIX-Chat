@@ -8,6 +8,7 @@ import { useLocalizedErrorMessage } from "@/i18n/use-localized-error";
 import { fetchFileContent } from "@/shared/api/file";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 import type { FileContentLoader } from "@/entities/file";
+import { requestDirectURLs } from "@/shared/lib/file-direct-url";
 
 export type InlineVideoPreviewState =
   | { status: "loading" }
@@ -65,6 +66,19 @@ export function useChatInlineVideoSource(
     setState({ status: "loading" });
     void (async () => {
       try {
+        // 对象存储直链可用时直接交给 <video>，由浏览器按 Range 流式播放，不占后端带宽。
+        const direct = await requestDirectURLs(fileID);
+        if (direct.contentURL) {
+          if (cancelled || controller.signal.aborted) {
+            return;
+          }
+          setState({
+            status: "ready",
+            source: direct.contentURL,
+            contentType: detectedMime || mimeType,
+          });
+          return;
+        }
         const file = {
           fileID,
           fileName,

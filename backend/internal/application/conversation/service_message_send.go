@@ -703,6 +703,9 @@ func (s *Service) sendMessageInternal(
 		return nil, err
 	}
 	recordSkillPromptTrace(traceRecorder, skillPrompts)
+	baseToolRuntime := toolRuntime
+	toolRuntime = s.addSkillFileTool(ctx, baseToolRuntime, skillPrompts, input.UserID, route)
+	toolRuntime = s.addSkillInstallTool(toolRuntime, input.UserID, route)
 	routePromptInput := messageRoutePromptInput{
 		UserContent:              input.Content,
 		ProjectSystemPrompt:      conversation.ProjectSystemPrompt,
@@ -811,6 +814,10 @@ func (s *Service) sendMessageInternal(
 			fileTrace.resolve(ctx, s, route, fileContextPlan.Attachments, nativeInputCache)
 			traceRecorder.replaceProcessSection(previousSummary, previousMarkdown, fileTrace.summary, fileTrace.markdown, fileTrace.payload)
 		}
+		toolRuntime = s.addSkillFileTool(ctx, baseToolRuntime, skillPrompts, input.UserID, route)
+		toolRuntime = s.addSkillInstallTool(toolRuntime, input.UserID, route)
+		routePromptInput.ToolRuntime = toolRuntime
+		gen.tools = toolRuntime.definitions
 		nextPromptPlan, nextReasoningContentPassback, buildErr := s.planRoutePrompt(ctx, input.UserID, routePromptInput, route)
 		if buildErr != nil {
 			retErr = buildErr
@@ -878,6 +885,8 @@ func (s *Service) sendMessageInternal(
 	llmCallCount := runner.llmRequestCount
 	toolLedger := newToolExecutionLedger()
 	toolHistoryTrimmedForRun := false
+	skillFileReadForRun := false
+	lastToolInput := generateInput
 	// 工具回灌的每次上游调用都独立计费：按本条消息已产生的用量加本次调用的预估成本校验预留，
 	// 余额不足时在发起调用前终止，已产生的用量走中断结算。
 	ensureFollowUpBudget := func(nextInput llm.GenerateInput) error {
@@ -941,9 +950,16 @@ func (s *Service) sendMessageInternal(
 			ToolNameMap:       toolRuntime.nameMap,
 			MCPBindings:       toolRuntime.mcpBindings,
 			ToolSchemas:       toolRuntime.schemas,
+			SkillFiles:        skillFileRuntimeForInput(lastToolInput, toolRuntime),
+			SkillInstall:      skillInstallRuntimeForInput(lastToolInput, toolRuntime),
 			Ledger:            toolLedger,
 			ResultTokenBudget: toolResultTokenBudget,
 		})
+		for _, result := range toolResult.ToolResults {
+			if result.ToolName == readSkillFileToolName && result.Status == "success" {
+				skillFileReadForRun = true
+			}
+		}
 		toolSpan.SetAttributes(
 			attribute.Int("conversation.tool.executed_count", len(toolResult.Rows)),
 			attribute.Int("conversation.tool.result_count", len(toolResult.ToolResults)),
@@ -1015,6 +1031,7 @@ func (s *Service) sendMessageInternal(
 			retErr = budgetErr
 			return nil, retErr
 		}
+		lastToolInput = followUpInput
 		nextOutput, nextErr := runner.generateWithRetry(ctx, followUpInput, llmMessages)
 		if generationCanceled(ctx, nextErr) {
 			retErr = ErrMessageGenerationCanceled
@@ -1073,6 +1090,20 @@ func (s *Service) sendMessageInternal(
 		return nil, retErr
 	}
 	if strings.TrimSpace(assistantText) == "" && len(upstreamOutput.GeneratedImages) == 0 {
+		// 只收到思考内容时单独报错：这是推理模型把输出预算耗在思考上、或上游截断正文的典型表现，
+		// 与真正的空响应（协议不兼容、模型没回话）处理方式完全不同，必须区分。
+		reasoningText := strings.TrimSpace(outputReasoningContent(upstreamOutput))
+		if s.logger != nil {
+			s.logger.Warn("upstream_no_visible_text",
+				zap.String("finish_reason", upstreamOutput.FinishReason),
+				zap.Int("reasoning_chars", len(reasoningText)),
+				zap.Any("output_tokens", effectiveOutputTokens),
+				zap.Any("reasoning_tokens", effectiveReasoningTokens))
+		}
+		if reasoningText != "" {
+			retErr = ErrUpstreamReasoningOnly
+			return nil, retErr
+		}
 		retErr = ErrUpstreamEmptyResponse
 		return nil, retErr
 	}
@@ -1101,8 +1132,8 @@ func (s *Service) sendMessageInternal(
 		Options:           filteredOptions,
 	})
 	responseIDForPersistence := upstreamOutput.ResponseID
-	// 历史裁剪后的上游 response 不再代表数据库可重建的完整历史，禁止跨轮复用。
-	if toolHistoryTrimmedForRun {
+	// 裁剪后的历史不可完整重建，技能资源也仅授权本轮，不可跨轮续传。
+	if toolHistoryTrimmedForRun || skillFileReadForRun {
 		responseIDForPersistence = ""
 		statefulPromptFingerprint = ""
 	}

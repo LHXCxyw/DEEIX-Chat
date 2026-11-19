@@ -161,6 +161,16 @@
       }
     }
   },
+  "newConversationPrompt": {
+    "trigger": "系统提示词",
+    "triggerSet": "系统提示词 · 已设置",
+    "title": "新会话系统提示词",
+    "description": "在这里填写会在新会话创建时写入的会话级系统提示词。留空则跟随全局默认；会话创建后仍可在标题菜单里修改。",
+    "placeholder": "输入新会话需要遵循的系统提示词…",
+    "count": "{count}/20000",
+    "saved": "已保存，将在新会话创建时生效",
+    "cleared": "已清除，新会话将跟随全局默认"
+  },
   "labelMenu": {
     "actions": "会话操作",
     "star": "设为星标",

@@ -9,14 +9,14 @@ const (
 
 // Conversation 表示会话元信息。
 type Conversation struct {
-	ID                    uint
-	UserID                uint
-	ProjectID             *uint
-	ProjectPublicID       string
-	ProjectName           string
-	ProjectSystemPrompt   string
-	PublicID              string
-	Title                 string
+	ID                  uint
+	UserID              uint
+	ProjectID           *uint
+	ProjectPublicID     string
+	ProjectName         string
+	ProjectSystemPrompt string
+	PublicID            string
+	Title               string
 	// SystemPrompt 是会话级系统提示词快照；空值表示跟随全局默认。
 	SystemPrompt          string
 	LabelsJSON            string
@@ -318,8 +318,10 @@ type FileObject struct {
 	ProcessingStartedAt    *time.Time
 	ProcessingCompletedAt  *time.Time
 	RAGOptOut              bool
-	CreatedAt              time.Time
-	UpdatedAt              time.Time
+	// Locked 文件级锁定：锁定后禁止删除，供用户清理未使用文件时排除仍在用的素材。
+	Locked    bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 const (

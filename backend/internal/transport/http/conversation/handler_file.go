@@ -363,8 +363,8 @@ func (h *Handler) UpdateFile(c *gin.Context) {
 		response.InvalidRequestBody(c, err)
 		return
 	}
-	if req.FileName == nil && req.RAGOptOut == nil {
-		response.ErrorFrom(c, http.StatusBadRequest, errAtLeastOneOfFileNameOrRAGOptOutRequired)
+	if req.FileName == nil && req.RAGOptOut == nil && req.Locked == nil {
+		response.ErrorFrom(c, http.StatusBadRequest, errAtLeastOneFileUpdateFieldRequired)
 		return
 	}
 
@@ -405,12 +405,30 @@ func (h *Handler) UpdateFile(c *gin.Context) {
 		}
 	}
 
+	if req.Locked != nil {
+		item, err = h.uploads.UpdateFileLocked(c.Request.Context(), userID, fileID, *req.Locked)
+		if err != nil {
+			switch {
+			case errors.Is(err, appconversation.ErrInvalidFileReference):
+				response.ErrorFrom(c, http.StatusBadRequest, errInvalidFileID)
+			case errors.Is(err, appconversation.ErrFileNotFound):
+				response.ErrorFrom(c, http.StatusNotFound, appconversation.ErrFileNotFound)
+			default:
+				response.InternalError(c, err)
+			}
+			return
+		}
+	}
+
 	auditDetail := map[string]any{}
 	if req.FileName != nil {
 		auditDetail["file_name"] = item.FileName
 	}
 	if req.RAGOptOut != nil {
 		auditDetail["rag_opt_out"] = item.RAGOptOut
+	}
+	if req.Locked != nil {
+		auditDetail["locked"] = item.Locked
 	}
 	h.recordAudit(c, "update_file",
 		"file",
@@ -457,6 +475,9 @@ func (h *Handler) DeleteFile(c *gin.Context) {
 			response.ErrorFrom(c, http.StatusNotFound, appconversation.ErrFileNotFound)
 			return
 		case errors.Is(err, appconversation.ErrFileInUse):
+			response.ErrorFrom(c, http.StatusConflict, err)
+			return
+		case errors.Is(err, appconversation.ErrFileLocked):
 			response.ErrorFrom(c, http.StatusConflict, err)
 			return
 		default:
@@ -512,4 +533,18 @@ func (h *Handler) GetFileContent(c *gin.Context) {
 	}
 
 	_ = filecontent.Write(c, result, false)
+}
+
+// GetFileDirectURLs 批量获取媒体文件的对象直链，供前端 <img>/<video> 直接加载。
+// 直链不可用时对应文件返回空地址，调用方回退到鉴权内容接口。
+func (h *Handler) GetFileDirectURLs(c *gin.Context) {
+	var payload GetFileDirectURLsRequest
+	if err := c.ShouldBindJSON(&payload); err != nil {
+		response.ErrorFrom(c, http.StatusBadRequest, errInvalidFileID)
+		return
+	}
+	userID := middleware.MustUserID(c)
+	response.Success(c, GetFileDirectURLsResponse{
+		Items: h.uploads.DirectFileURLsBatch(c.Request.Context(), userID, payload.FileIDs),
+	})
 }

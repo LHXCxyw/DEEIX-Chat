@@ -1,6 +1,6 @@
 "use client";
 
-import { Box, CircleAlert, CornerDownRight, Eye, EyeOff, HatGlasses, LoaderCircle, PencilLine, ShieldCheck, TextQuote, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Box, CircleAlert, CornerDownRight, Eye, EyeOff, HatGlasses, LoaderCircle, PencilLine, ShieldCheck, Sparkles, TextQuote, Trash2, Unplug } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useLocale, useTranslations } from "next-intl";
 import * as React from "react";
@@ -30,6 +30,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   InputGroup,
   InputGroupAddon,
@@ -37,6 +38,8 @@ import {
   InputGroupTextarea,
 } from "@/components/ui/input-group";
 import { PlusIcon } from "@/components/ui/plus";
+import { Spinner } from "@/components/ui/spinner";
+import { ComposerOptionRow } from "@/features/chat/components/shared/composer-option-row";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ChatKnowledgeBases } from "@/features/chat/components/sections/chat-knowledge-bases";
 import { ChatMCP } from "@/features/chat/components/sections/chat-mcp";
@@ -45,6 +48,7 @@ import { ChatModelConfig } from "@/features/chat/components/sections/chat-model-
 import { ChatModelPicker } from "@/features/chat/components/sections/chat-model-picker";
 import { ChatModelControls } from "@/features/chat/components/sections/chat-model-controls";
 import { useChatModelControlPlacements } from "@/features/chat/hooks/use-chat-model-control-placements";
+import { useChatSkillCatalog } from "@/features/chat/hooks/use-chat-skill-catalog";
 import { readChatStreamEnabled, writeChatStreamEnabled } from "@/features/chat/model/chat-stream-preference";
 import type { ChatModelControlSelections } from "@/features/chat/model/chat-model-controls";
 import {
@@ -90,6 +94,7 @@ import type { UIComponentDTO } from "@/shared/api/ui-components-types";
 import { StreamdownRender } from "@/shared/components/markdown/streamdown-render";
 import { useDialogSnapshot } from "@/shared/hooks/use-dialog-snapshot";
 import { useFeaturePolicy } from "@/shared/hooks/use-feature-policy";
+import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { useScrollFadeFallbackRef } from "@/shared/hooks/use-scroll-fade-fallback-ref";
 import type { BillingDisplayCurrency } from "@/entities/billing";
 import {
@@ -152,7 +157,6 @@ type ChatInputProps = {
   htmlVisualPromptEnabled: boolean;
   maxSelectedTools: number;
   maxSelectedSkills: number;
-  toolsLoading: boolean;
   options: ConversationOptions;
   defaultOptions: ConversationOptions;
   modelOptionPolicy: ModelOptionPolicy | null;
@@ -250,7 +254,6 @@ function ChatInputComponent({
   htmlVisualPromptEnabled,
   maxSelectedTools,
   maxSelectedSkills,
-  toolsLoading,
   options,
   defaultOptions,
   modelOptionPolicy,
@@ -300,6 +303,9 @@ function ChatInputComponent({
   const [isVoiceHovered, setIsVoiceHovered] = React.useState(false);
   const [toolsMenuHovered, setToolsMenuHovered] = React.useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = React.useState(false);
+  const [toolsPanel, setToolsPanel] = React.useState<"root" | "knowledge" | "mcp" | "skills">("root");
+  const [knowledgePanelOpen, setKnowledgePanelOpen] = React.useState(false);
+  const isMobile = useIsMobile();
   const [editingQueuedMessageID, setEditingQueuedMessageID] = React.useState<string | null>(null);
   const [editingQueuedMessageContent, setEditingQueuedMessageContent] = React.useState("");
   const handleSpeechInputError = React.useCallback((error: SpeechInputErrorCode) => {
@@ -317,9 +323,9 @@ function ChatInputComponent({
     placeholder: tComposer("inputPlaceholder"),
     startingPlaceholder: tComposer("voiceStartingPlaceholder"),
   });
-  const [hoveredTool, setHoveredTool] = React.useState<"upload" | "screenshot" | null>(null);
   const [ragWarnDismissed, setRagWarnDismissed] = React.useState(false);
   const [previewAttachment, setPreviewAttachment] = React.useState<PendingAttachment | null>(null);
+  const tMention = useTranslations("chat.composer.mention");
   const [markdownPreview, setMarkdownPreview] = React.useState(false);
   const stablePreviewAttachment = useDialogSnapshot(previewAttachment);
   const previewLocalFile = stablePreviewAttachment?.localFile;
@@ -373,10 +379,17 @@ function ChatInputComponent({
   }, []);
 
   React.useEffect(() => {
-    if (!hasDraftText) {
-      setMarkdownPreview(false);
-    }
+    if (!hasDraftText) setMarkdownPreview(false);
   }, [hasDraftText]);
+
+  const {
+    items: skillItems,
+    loading: skillsLoading,
+    query: skillQuery,
+    setQuery: setSkillQuery,
+    loadNextPage: loadMoreSkills,
+    reset: resetSkills,
+  } = useChatSkillCatalog({ enabled: toolsMenuOpen && toolsPanel === "skills", selectedSkills });
 
   React.useEffect(() => {
     if (loading || lastAutoFocusKeyRef.current === autoFocusKey) {
@@ -1158,19 +1171,22 @@ function ChatInputComponent({
             onPointerDownCapture={() => textareaRef.current?.blur()}
           >
             <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-              <DropdownMenu
+              <Popover
                   modal={false}
                   open={toolsMenuOpen}
                   onOpenChange={(open) => {
                     setToolsMenuOpen(open);
                     if (!open) {
                       setToolsMenuHovered(false);
+                      setToolsPanel("root");
+                      setKnowledgePanelOpen(false);
+                      resetSkills();
                     }
                   }}
                 >
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <DropdownMenuTrigger asChild>
+                      <PopoverTrigger asChild>
                         <InputGroupButton
                           id="chat-tools-menu-trigger"
                           type="button"
@@ -1188,37 +1204,46 @@ function ChatInputComponent({
                             animate={toolsMenuHovered || toolsMenuOpen ? "default" : undefined}
                           />
                         </InputGroupButton>
-                      </DropdownMenuTrigger>
+                      </PopoverTrigger>
                     </TooltipTrigger>
                     <TooltipContent side="top" className="text-xs">
                       {tComposer("openTools")}
                     </TooltipContent>
                   </Tooltip>
-                  <DropdownMenuContent side="bottom" align="start" sideOffset={8} className="w-36">
-                    <DropdownMenuItem
-                      onMouseEnter={() => setHoveredTool("upload")}
-                      onMouseLeave={() => setHoveredTool((prev) => (prev === "upload" ? null : prev))}
-                      onSelect={(event) => {
-                        event.preventDefault();
-                        onSelectUploadTool();
-                      }}
-                    >
-                      <LinkIcon size={12} strokeWidth={1.5} animate={hoveredTool === "upload" ? "default" : undefined} />
-                      {tComposer("uploadFile")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onMouseEnter={() => setHoveredTool("screenshot")}
-                      onMouseLeave={() => setHoveredTool((prev) => (prev === "screenshot" ? null : prev))}
-                      onSelect={(event) => {
-                        event.preventDefault();
-                        onSelectScreenshotTool();
-                      }}
-                    >
-                      <Crop size={12} strokeWidth={1.5} animate={hoveredTool === "screenshot" ? "default" : undefined} />
-                      {tComposer("screenshot")}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-              </DropdownMenu>
+                  <PopoverContent side="bottom" align="start" sideOffset={8} className="w-[min(20rem,calc(100vw-1rem))] p-1.5" onOpenAutoFocus={(event) => { if (isMobile) event.preventDefault(); }} onKeyDown={(event) => { if (event.key === "Escape" && toolsPanel !== "root") { event.preventDefault(); event.stopPropagation(); setToolsPanel("root"); setKnowledgePanelOpen(false); } }} onCloseAutoFocus={(event) => { if (isMobile) event.preventDefault(); }}>
+                    {toolsPanel === "root" ? (
+                      <div className="space-y-0.5">
+                        <button type="button" className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent" onClick={() => { setToolsMenuOpen(false); onSelectUploadTool(); }}><LinkIcon size={14} strokeWidth={1.5} />{tComposer("uploadFile")}</button>
+                        <button type="button" className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent" onClick={() => { setToolsMenuOpen(false); onSelectScreenshotTool(); }}><Crop size={14} strokeWidth={1.5} />{tComposer("screenshot")}</button>
+
+                        {!isMediaMode ? (
+                          <>
+                            <button type="button" disabled={!knowledgeBaseEnabled} className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent disabled:opacity-50" onClick={() => { setKnowledgePanelOpen(true); setToolsPanel("knowledge"); }}><BookOpen className="size-4" />{tComposer("knowledgeBases")}<span className="ml-auto text-xs text-muted-foreground">{selectedKnowledgeBaseIDs.length}</span></button>
+                            {showMCPToolsButton ? <button type="button" className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent" onClick={() => setToolsPanel("mcp")}><Unplug className="size-4" />{tComposer("mcpTools")}<span className="ml-auto text-xs text-muted-foreground">{selectedToolIDs.length}</span></button> : null}
+                            <button type="button" className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent" onClick={() => { resetSkills(); setToolsPanel("skills"); }}><Sparkles className="size-4" />{tMention("sections.skill")}<span className="ml-auto text-xs text-muted-foreground">{selectedSkills.length}</span></button>
+                          </>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div className="flex max-h-[min(22rem,70vh)] flex-col">
+                        <div className="flex h-8 shrink-0 items-center gap-1 border-b px-1 pb-1">
+                          <button type="button" className="flex size-7 items-center justify-center rounded-md hover:bg-accent" aria-label={tComposer("back")} onClick={() => { setToolsPanel("root"); setKnowledgePanelOpen(false); }}><ArrowLeft className="size-4" /></button>
+                          <span className="min-w-0 flex-1 truncate text-xs font-medium">{toolsPanel === "knowledge" ? tComposer("knowledgeBases") : toolsPanel === "mcp" ? tComposer("mcpTools") : tMention("sections.skill")}</span>
+                        </div>
+                        {toolsPanel === "knowledge" ? <ChatKnowledgeBases selectedIDs={selectedKnowledgeBaseIDs} active={knowledgePanelOpen} available={ragAvailable} unavailableReason={ragAvailabilityReason} onChange={onSelectedKnowledgeBasesChange} /> : null}
+                        {toolsPanel === "mcp" ? <ChatMCP availableTools={availableTools} selectedToolIDs={selectedToolIDs} defaultToolIDs={defaultToolIDs} maxSelectedTools={maxSelectedTools} onSelectedToolsChange={onSelectedToolsChange} onDefaultToolsChange={onDefaultToolsChange} /> : null}
+                        {toolsPanel === "skills" ? <>
+                          <input autoFocus={false} value={skillQuery} placeholder={tMention("tabs.skill")} className="my-1.5 h-7 rounded-md bg-muted/45 px-2.5 text-xs outline-none placeholder:text-muted-foreground" onChange={(event) => setSkillQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setToolsPanel("root"); } }} />
+                          <div className="min-h-0 overflow-y-auto">
+                            {skillItems.map((skill) => { const selected = selectedSkills.some((item) => item.id === skill.id); return <ComposerOptionRow key={skill.id} icon={Sparkles} label={skill.title} meta={skill.scope === "builtin" ? tMention("groups.builtin") : tMention("groups.mine")} selected={selected} disabled={!selected && selectedSkills.length >= maxSelectedSkills} onClick={() => onSelectedSkillsChange(selected ? selectedSkills.filter((item) => item.id !== skill.id) : [...selectedSkills, skill])} />; })}
+                            {skillsLoading ? <div className="flex justify-center py-3"><Spinner className="size-4" /></div> : skillItems.length === 0 ? <p className="px-2 py-5 text-center text-xs text-muted-foreground">{tMention("empty.skill")}</p> : null}
+                            {skillItems.length >= 30 && !skillsLoading ? <button type="button" className="h-7 w-full text-xs text-muted-foreground hover:text-foreground" disabled={skillsLoading} onClick={loadMoreSkills}>{tComposer("knowledgeBaseLoadMore")}</button> : null}
+                          </div>
+                        </> : null}
+                      </div>
+                    )}
+                  </PopoverContent>
+              </Popover>
 
 
               {!temporaryMode && !isMediaMode ? (
@@ -1241,28 +1266,16 @@ function ChatInputComponent({
                 </DropdownMenu>
               ) : null}
 
-              {showMCPToolsButton ? (
-                <ChatMCP
-                  availableTools={availableTools}
-                  selectedToolIDs={selectedToolIDs}
-                  defaultToolIDs={defaultToolIDs}
-                  maxSelectedTools={maxSelectedTools}
-                  placementPreference={isConversationMode ? "top" : "bottom"}
-                  disabled={loading || uploading || toolsLoading}
-                  onSelectedToolsChange={onSelectedToolsChange}
-                  onDefaultToolsChange={onDefaultToolsChange}
-                />
-              ) : null}
-
               {!isMediaMode ? (
-                <ChatKnowledgeBases
-                  selectedIDs={selectedKnowledgeBaseIDs}
-                  placementPreference={isConversationMode ? "top" : "bottom"}
-                  disabled={loading || uploading}
-                  available={ragAvailable}
-                  unavailableReason={ragAvailabilityReason}
-                  onChange={onSelectedKnowledgeBasesChange}
-                />
+                <div className="sr-only" aria-hidden="true">
+                  <ChatKnowledgeBases
+                    selectedIDs={selectedKnowledgeBaseIDs}
+                    available={ragAvailable}
+                    unavailableReason={ragAvailabilityReason}
+                    active={true}
+                    onChange={onSelectedKnowledgeBasesChange}
+                  />
+                </div>
               ) : null}
 
               {!isMediaMode ? (

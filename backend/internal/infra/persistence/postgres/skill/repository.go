@@ -176,6 +176,9 @@ func (r *Repo) DeleteSkill(ctx context.Context, id uint) error {
 		if result.RowsAffected == 0 {
 			return repository.ErrNotFound
 		}
+		if err := tx.Where("skill_id = ?", id).Delete(&models.SkillFile{}).Error; err != nil {
+			return err
+		}
 		return tx.Where("skill_id = ?", id).Delete(&models.ConversationProjectSkill{}).Error
 	}); err != nil {
 		return dberror.Translate(err)

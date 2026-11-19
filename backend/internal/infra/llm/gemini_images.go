@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	portllm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 )
@@ -100,11 +99,8 @@ func (c *Client) generateGeminiImageGenerationStream(
 		return nil, err
 	}
 
-	firstByteCtx, firstByteCancel := context.WithCancel(ctx)
-	defer firstByteCancel()
-
-	firstByteTimer := time.AfterFunc(resolveReadTimeout(route.ReadTimeoutMS), firstByteCancel)
-	defer firstByteTimer.Stop()
+	firstByteCtx, firstByteGuard := newFirstByteGuard(ctx, resolveReadTimeout(route.ReadTimeoutMS))
+	defer firstByteGuard.release()
 
 	req, err := c.newGeminiRequest(firstByteCtx, http.MethodPost, requestURL, bytes.NewReader(payload), route, nil)
 	if err != nil {
@@ -113,9 +109,9 @@ func (c *Client) generateGeminiImageGenerationStream(
 	req.Header.Set("Accept", "text/event-stream")
 
 	resp, err := c.doRouteRequest(route, req)
-	firstByteTimer.Stop()
+	firstByteGuard.stop()
 	if err != nil {
-		return nil, err
+		return nil, firstByteGuard.wrap(err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 

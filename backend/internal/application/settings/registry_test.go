@@ -80,6 +80,10 @@ func TestSettingSpecApplyTargetsDistinctRuntimeFields(t *testing.T) {
 		var cfg config.Config
 		item := spec.seedSetting()
 		item.Value = nonZeroSampleValue(spec)
+		if item.Value == inheritSettingValue {
+			// inherit 是"沿用部署配置"的哨兵值，按设计不写入任何运行时字段。
+			continue
+		}
 		runtimeSettings.applyItem(&cfg, item)
 
 		changed := changedConfigFields(cfg)

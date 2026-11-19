@@ -10,6 +10,7 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"testing"
+	"time"
 
 	portllm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/security"
@@ -715,4 +716,41 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return fn(req)
+}
+
+// TestFirstByteGuardStopKeepsStreamReadable 回归「首字节已到达、守卫停表却把流掐断」：
+// 停表不能取消请求上下文，否则仍在读取的响应体会立刻返回 context canceled。
+func TestFirstByteGuardStopKeepsStreamReadable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "data: {\"i\":1}\n\n")
+		w.(http.Flusher).Flush()
+		time.Sleep(30 * time.Millisecond)
+		_, _ = io.WriteString(w, "data: {\"i\":2}\n\n")
+	}))
+	defer server.Close()
+
+	guardCtx, guard := newFirstByteGuard(t.Context(), 30*time.Second)
+	defer guard.release()
+	req, err := http.NewRequestWithContext(guardCtx, http.MethodPost, server.URL, strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	defer resp.Body.Close() //nolint:errcheck
+
+	// 模拟适配器拿到响应头后的动作：只停表，不能打断后续流式读取。
+	guard.stop()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("停止守卫后响应体仍应可读: %v", err)
+	}
+	if !strings.Contains(string(body), `"i":2`) {
+		t.Fatalf("应读到完整流，实际: %s", body)
+	}
 }

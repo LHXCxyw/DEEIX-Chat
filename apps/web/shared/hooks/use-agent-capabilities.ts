@@ -16,7 +16,12 @@ export function useAgentCapabilities() {
   React.useEffect(() => {
     if (!accessToken) return;
     const controller = new AbortController();
-    setState({ token: accessToken, data: null, failed: false });
+    // 刷新时保留上一次结果，避免面板在重新探测期间闪回"状态未知"
+    setState((previous) => ({
+      token: accessToken,
+      data: previous.token === accessToken ? previous.data : null,
+      failed: false,
+    }));
     void getAgentCapabilities(accessToken, controller.signal).then(
       (data) => {
         if (!controller.signal.aborted) setState({ token: accessToken, data, failed: false });
@@ -27,6 +32,23 @@ export function useAgentCapabilities() {
     );
     return () => controller.abort();
   }, [accessToken, revision]);
+
+  // 执行环境探测失败后自动重试：Docker 短暂不可达或探测超时不应让面板长期停在"不可用"
+  React.useEffect(() => {
+    if (!accessToken || !state.failed || state.token !== accessToken) return;
+    const timer = window.setTimeout(refresh, 30_000);
+    return () => window.clearTimeout(timer);
+  }, [accessToken, refresh, state.failed, state.token]);
+
+  // 回到页面时重新探测，覆盖标签页长时间挂起后容器环境的变化
+  React.useEffect(() => {
+    if (!accessToken) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [accessToken, refresh]);
 
   const current = accessToken && state.token === accessToken;
   const data = current ? state.data : null;

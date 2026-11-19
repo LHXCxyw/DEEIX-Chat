@@ -101,6 +101,21 @@ func (s *LocalStore) Materialize(ctx context.Context, key string) (string, func(
 	return path, func() {}, nil
 }
 
+// PresignGet 本地存储没有可直连的地址，统一返回不支持，由调用方回退后端通道。
+func (s *LocalStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	_ = ctx
+	_ = key
+	_ = ttl
+	return "", ErrPresignUnsupported
+}
+
+// StatPrimary 本地存储不支持签发直链，恒返回不支持。
+func (s *LocalStore) StatPrimary(ctx context.Context, key string) (ObjectInfo, error) {
+	_ = ctx
+	_ = key
+	return ObjectInfo{}, ErrPresignUnsupported
+}
+
 func (s *LocalStore) resolve(key string) (string, error) {
 	root := strings.TrimSpace(s.root)
 	if root == "" {

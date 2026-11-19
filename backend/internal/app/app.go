@@ -417,6 +417,7 @@ func NewAppWithOptions(opts Options) (*App, error) {
 	embeddingService := appembedding.NewServiceWithRuntime(runtimeCfg, conversationRepo, extractionService, embedClient, log)
 	memoryService.SetEmbeddingProvider(embeddingService)
 	settingsHandler.SetEmbeddingService(embeddingService)
+	settingsHandler.SetObjectStorageProvider(objectStoreProvider)
 	processingService := appprocessing.NewServiceWithRuntime(appprocessing.Dependencies{
 		Config:           runtimeCfg,
 		Repository:       conversationRepo,
@@ -707,6 +708,23 @@ func NewAppWithOptions(opts Options) (*App, error) {
 	conversationService.StartBackgroundWorkers(backgroundCtx)
 	contentModerationService.StartBackgroundWorkers(backgroundCtx)
 	channelService.StartModelIconAssetCleanup(backgroundCtx)
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			cleanupCtx, cancel := context.WithTimeout(backgroundCtx, 10*time.Second)
+			err := skillRepo.CleanupExpiredSkillImports(cleanupCtx, time.Now())
+			cancel()
+			if err != nil && backgroundCtx.Err() == nil {
+				log.Warn("清理过期技能导入预览失败", zap.Error(err))
+			}
+			select {
+			case <-backgroundCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	channelService.LoadModelCatalog(backgroundCtx)
 
 	// 配置了 DATA_ENCRYPTION_KEYS_PREVIOUS 时，把仍由旧主密钥加密的存量数据改用当前主密钥重新加密。

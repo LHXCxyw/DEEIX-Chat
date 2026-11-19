@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Box, FileBox, LayoutGrid, Plus, Save, Trash2 } from "lucide-react";
+import { Box, FileBox, LayoutGrid, Plus, Save, Trash2, Upload } from "lucide-react";
 import { useLocale } from "next-intl";
 import { useTranslations } from "next-intl";
 
@@ -327,6 +327,19 @@ export function ConversationPromptPresetsSection() {
               loading={activeLoading}
               onRefresh={() => void active.load()}
             >
+              {activeType === "skills" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 gap-1 text-xs"
+                  onClick={skills.openImport}
+                  disabled={activeLoading}
+                >
+                  <Upload className="size-3.5 stroke-1" />
+                  {t("importZip")}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 size="sm"
@@ -492,6 +505,102 @@ export function ConversationPromptPresetsSection() {
             <DialogFooter className="shrink-0 px-5 py-3">
               <Button variant="ghost" disabled={skills.saving} onClick={() => skills.setDialogOpen(false)}>{t("cancel")}</Button>
               <Button disabled={skills.saving} onClick={() => void skills.save()}>{skills.saving ? t("saving") : t("save")}</Button>
+            </DialogFooter>
+          </DialogHeightTransition>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={skills.importOpen}
+        onOpenChange={(open) => !skills.importing && (open ? skills.openImport() : skills.resetImport())}
+      >
+        <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-[560px]">
+          <DialogHeightTransition contentClassName="max-h-[min(86vh,760px)]">
+            <DialogHeader className="shrink-0 px-5 pb-3 pt-5">
+              <DialogTitle>{t("importZipTitle")}</DialogTitle>
+              <DialogDescription>{t("importZipDescription")}</DialogDescription>
+            </DialogHeader>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-2">
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">{t("importZipFile")}</p>
+                <Input
+                  type="file"
+                  accept=".zip,application/zip"
+                  disabled={skills.importing}
+                  onChange={(event) => skills.selectImportZip(event.target.files?.[0] ?? null)}
+                />
+                <p className="text-[11px] leading-relaxed text-muted-foreground/80">{t("importZipHint")}</p>
+              </div>
+
+              {skills.importStart && skills.importStart.paths.length > 1 ? (
+                <div className="space-y-1">
+                  <p className="text-xs text-muted-foreground">{t("importSelectPath")}</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {skills.importStart.paths.map((entry) => (
+                      <Button
+                        key={entry}
+                        type="button"
+                        size="sm"
+                        variant={entry === skills.importPath ? "default" : "outline"}
+                        className="h-7 px-2 text-xs"
+                        disabled={skills.importing}
+                        onClick={() => void skills.previewImportPath(entry)}
+                      >
+                        {entry}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {skills.importPreview ? (
+                <>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {`ZIP · ${skills.importZip?.name ?? ""}`} · {skills.importPreview.path}
+                  </p>
+                  <div className="space-y-1">
+                    <p className="text-xs text-muted-foreground">{t("fields.name")}</p>
+                    <Input value={skills.importPreview.skill.title} readOnly />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-xs text-muted-foreground">{t("fields.description")}</p>
+                    <Input value={skills.importPreview.skill.description} readOnly />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-xs text-muted-foreground">{t("fields.skillMarkdown")}</p>
+                    <Textarea
+                      value={skills.importPreview.skill.markdown}
+                      className="h-52 resize-none overflow-y-auto [field-sizing:fixed] font-mono text-xs"
+                      readOnly
+                    />
+                  </div>
+                  {skills.importPreview.warnings?.length ? (
+                    <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                      {skills.importPreview.warnings.join("\n")}
+                    </div>
+                  ) : null}
+                  <div className="space-y-1">
+                    <p className="text-xs text-muted-foreground">{t("importFiles")}</p>
+                    {skills.importPreview.files.map((file) => (
+                      <p key={file.path} className="truncate text-xs text-muted-foreground">
+                        {file.path} · {(file.sizeBytes / 1024).toFixed(1)} KB
+                      </p>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+            </div>
+            <DialogFooter className="shrink-0 px-5 py-3">
+              <Button variant="ghost" disabled={skills.importing} onClick={skills.resetImport}>{t("cancel")}</Button>
+              {!skills.importStart ? (
+                <Button disabled={skills.importing || !skills.importZip} onClick={() => void skills.startImport()}>
+                  {skills.importing ? t("importing") : t("continue")}
+                </Button>
+              ) : (
+                <Button disabled={skills.importing || !skills.importPreview} onClick={() => void skills.confirmImport()}>
+                  {skills.importing ? t("importing") : t("confirmImport")}
+                </Button>
+              )}
             </DialogFooter>
           </DialogHeightTransition>
         </DialogContent>

@@ -5,6 +5,7 @@ import * as React from "react";
 
 import { useSidebarActions, useSidebarIsMobile } from "@/components/ui/sidebar";
 import { useShellConversationNavigation } from "@/features/shell/context/shell-conversation-navigation-context";
+import { scheduleForcedNavigation } from "@/shared/lib/force-navigation";
 
 function shouldUseNativeNavigation(event: React.MouseEvent<HTMLAnchorElement>) {
   const target = event.currentTarget.getAttribute("target");
@@ -31,6 +32,8 @@ export function useShellSidebarNavigation() {
     event.preventDefault();
     beginConversationNavigation(conversationID);
     router.push(href);
+    // 客户端跳转迟迟未完成时整页强制跳转，避免会话切换卡住
+    scheduleForcedNavigation(href);
     if (isMobile) {
       setOpenMobile(false);
     }

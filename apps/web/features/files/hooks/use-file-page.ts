@@ -14,6 +14,7 @@ import {
   listFiles,
   renameFile,
   submitFileEmbeddings,
+  updateFileLocked,
   updateFileRagOptOut,
   uploadFile,
 } from "@/shared/api/file";
@@ -111,6 +112,7 @@ type UseFilePageResult = {
   onVectorizeSelected: () => Promise<void>;
   onBackToList: () => void;
   onToggleRagOptOut: (fileID: string, current: boolean) => Promise<void>;
+  onToggleFileLock: (fileID: string, current: boolean) => Promise<void>;
 };
 
 function normalizeContentTab(value: string | null): FileContentTab {
@@ -180,8 +182,8 @@ export function useFilePage(): UseFilePageResult {
   }, [files]);
 
   React.useEffect(() => {
-    const visibleFileIDs = new Set(files.map((item) => item.fileID));
-    setSelectedFileIDs((current) => current.filter((fileID) => visibleFileIDs.has(fileID)));
+    const selectableFileIDs = new Set(files.filter((item) => !item.locked).map((item) => item.fileID));
+    setSelectedFileIDs((current) => current.filter((fileID) => selectableFileIDs.has(fileID)));
   }, [files]);
 
   React.useEffect(() => {
@@ -612,6 +614,10 @@ export function useFilePage(): UseFilePageResult {
   );
 
   const onToggleFileSelection = React.useCallback((fileID: string, checked: boolean) => {
+    // 锁定文件是用户明确保留的资产：既不能被勾选，也不会进入批量删除。
+    if (checked && filesRef.current.some((item) => item.fileID === fileID && item.locked)) {
+      return;
+    }
     setSelectedFileIDs((current) => {
       const next = new Set(current);
       if (checked) {
@@ -624,7 +630,8 @@ export function useFilePage(): UseFilePageResult {
   }, []);
 
   const onSelectLoadedFiles = React.useCallback(() => {
-    setSelectedFileIDs(filesRef.current.map((item) => item.fileID));
+    // 全选只覆盖未锁定文件，便于一键清理画布未使用的素材。
+    setSelectedFileIDs(filesRef.current.filter((item) => !item.locked).map((item) => item.fileID));
   }, []);
 
   const onClearFileSelection = React.useCallback(() => {
@@ -645,8 +652,10 @@ export function useFilePage(): UseFilePageResult {
   }, [bulkDeleting]);
 
   const onConfirmBulkDelete = React.useCallback(async () => {
-    const visibleFileIDs = new Set(filesRef.current.map((item) => item.fileID));
-    const fileIDs = selectedFileIDs.filter((fileID) => visibleFileIDs.has(fileID));
+    const selectableFileIDs = new Set(
+      filesRef.current.filter((item) => !item.locked).map((item) => item.fileID),
+    );
+    const fileIDs = selectedFileIDs.filter((fileID) => selectableFileIDs.has(fileID));
     if (fileIDs.length === 0) {
       setBulkDeleteOpen(false);
       return;
@@ -938,6 +947,51 @@ export function useFilePage(): UseFilePageResult {
     [ensureAccessToken, resolveErrorMessage, t],
   );
 
+  const onToggleFileLock = React.useCallback(
+    async (fileID: string, current: boolean) => {
+      const next = !current;
+      const previousFiles = filesRef.current;
+      const previousFile = previousFiles.find((item) => item.fileID === fileID) ?? null;
+      const nextFiles = patchByID(previousFiles, fileID, (item) => item.fileID, { locked: next });
+      filesRef.current = nextFiles;
+      setFiles(nextFiles);
+
+      const token = await ensureAccessToken();
+      if (!token) {
+        if (previousFile) {
+          setFiles((items) => {
+            const restored = replaceByID(items, fileID, (item) => item.fileID, previousFile);
+            filesRef.current = restored;
+            return restored;
+          });
+        }
+        toast.error(t("toasts.sessionExpired"), { description: t("toasts.operateAfterLogin") });
+        return;
+      }
+
+      try {
+        const updated = await updateFileLocked(token, fileID, next);
+        setFiles((prev) => {
+          const reconciled = replaceByID(prev, fileID, (item) => item.fileID, updated);
+          filesRef.current = reconciled;
+          return reconciled;
+        });
+        toast.success(next ? t("lock.lockedToast") : t("lock.unlockedToast"));
+      } catch (error) {
+        if (previousFile) {
+          setFiles((items) => {
+            const restored = replaceByID(items, fileID, (item) => item.fileID, previousFile);
+            filesRef.current = restored;
+            return restored;
+          });
+        }
+        const description = resolveErrorMessage(error, t("toasts.settingFailed"));
+        toast.error(t("toasts.settingFailed"), { description });
+      }
+    },
+    [ensureAccessToken, resolveErrorMessage, t],
+  );
+
   return {
     fileInputRef,
     mobileView,
@@ -999,5 +1053,6 @@ export function useFilePage(): UseFilePageResult {
     onVectorizeSelected,
     onBackToList,
     onToggleRagOptOut,
+    onToggleFileLock,
   };
 }

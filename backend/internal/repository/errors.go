@@ -39,6 +39,8 @@ var (
 	ErrConversationProjectLimitExceeded = errors.New("conversation project limit exceeded")
 	// ErrFileNotFound 文件对象不存在或无权限。
 	ErrFileNotFound = errors.New("file not found")
+	// ErrFileLocked 文件已锁定，禁止删除。
+	ErrFileLocked = errors.New("file locked")
 	// ErrStorageQuotaExceeded 用户存储配额超限。
 	ErrStorageQuotaExceeded = errors.New("storage quota exceeded")
 	// ErrConversationShareSchemaOutdated 会话分享存储结构未更新。

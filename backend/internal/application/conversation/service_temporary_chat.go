@@ -137,6 +137,8 @@ func (s *Service) StreamTemporaryChat(
 		traceRecorder.fail(err)
 		return nil, err
 	}
+	toolRuntime = s.addSkillFileTool(ctx, toolRuntime, skillPrompts, input.UserID, route)
+	toolRuntime = s.addSkillInstallTool(toolRuntime, input.UserID, route)
 	recordSkillPromptTrace(traceRecorder, skillPrompts)
 	knowledgeContext, knowledgeSources, err := s.prepareTemporaryKnowledgeContext(ctx, input, traceRecorder)
 	if err != nil {

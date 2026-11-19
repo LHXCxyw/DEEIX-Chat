@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS_SECTION, resolveSettingsSectionFromPath, SETTINGS_SECT
 import { cn } from "@/lib/utils";
 import { isSectionAvailable, useCapabilities } from "@/shared/capabilities";
 import { usePersonalProviderAccess } from "@/shared/hooks/use-personal-provider-access";
+import { scheduleForcedNavigation } from "@/shared/lib/force-navigation";
 
 export function SettingsSidebar({
   basePath,
@@ -42,6 +43,13 @@ export function SettingsSidebar({
                 key={item.id}
                 href={`${basePath}${item.href}`}
                 prefetch={false}
+                onClick={(event) => {
+                  if (event.defaultPrevented || event.button !== 0 ||
+                    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                    return;
+                  }
+                  scheduleForcedNavigation(`${basePath}${item.href}`);
+                }}
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "relative flex h-8 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors outline-hidden focus-visible:ring-0 xl:h-9 xl:w-full xl:px-3.5 [--settings-sidebar-state-bg:color-mix(in_oklch,var(--sidebar-accent),var(--sidebar-foreground)_1%)]",

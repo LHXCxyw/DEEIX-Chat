@@ -133,6 +133,14 @@
     "enabledToast": "This file can now be used for smart retrieval",
     "disabledToast": "This file is no longer used for smart retrieval"
   },
+  "lock": {
+    "lock": "Lock file",
+    "unlock": "Unlock file",
+    "locked": "Locked",
+    "lockedHint": "This file is locked: it cannot be deleted and is skipped by select-all and bulk cleanup",
+    "lockedToast": "File locked; bulk cleanup will skip it",
+    "unlockedToast": "File unlocked"
+  },
   "toasts": {
     "sessionExpired": "Session expired",
     "viewAfterLogin": "Sign in again to view files.",

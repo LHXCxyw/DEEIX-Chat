@@ -34,6 +34,8 @@ type executeAssistantToolCallsInput struct {
 	ToolNameMap       map[string]string
 	MCPBindings       map[string]mcpToolCallBinding
 	ToolSchemas       map[string]json.RawMessage
+	SkillFiles        *skillFileRuntime
+	SkillInstall      *skillInstallRuntime
 	Ledger            *toolExecutionLedger
 	ResultTokenBudget int64
 	Ephemeral         bool
@@ -156,7 +158,14 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 
 		binding := resolveMCPBinding(modelToolName, input.MCPBindings)
 		_, enabled := input.ToolSchemas[modelToolName]
-		if ((isProjectTool(executionToolName) || executionToolName == "workspace_run_command") && !enabled) || (binding == nil && !isProjectTool(executionToolName) && executionToolName != "workspace_run_command") {
+		internalSkillRead := modelToolName == readSkillFileToolName && executionToolName == readSkillFileToolName
+		internalSkillInstall := modelToolName == installSkillToolName && executionToolName == installSkillToolName
+		internalTool := isProjectTool(executionToolName) || executionToolName == "workspace_run_command" || internalSkillRead || internalSkillInstall
+		// 技能读取不能复用历史结果：同参数也要重新授权。
+		useLedger := input.Ledger != nil && !internalSkillRead
+		if (internalTool && !enabled) || (!internalTool && binding == nil) ||
+			(internalSkillRead && (input.SkillFiles == nil || binding != nil)) ||
+			(internalSkillInstall && (input.SkillInstall == nil || binding != nil)) {
 			row.Status = "error"
 			row.ErrorJSON = toolNotEnabledForRunMessage(modelToolName)
 			slots[i] = toolExecutionSlot{
@@ -166,7 +175,7 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 			if fatalErr == nil {
 				fatalErr = fmt.Errorf("model requested tool %q, but it is not enabled for this run", modelToolName)
 			}
-			if input.Ledger != nil && !isProjectWorkspaceQueryTool(row.ToolName) {
+			if useLedger && !isProjectWorkspaceQueryTool(row.ToolName) {
 				input.Ledger.store(row.ToolName, row.InputJSON, toolExecutionRecord{row: row, result: slots[i].result})
 			}
 			continue
@@ -186,14 +195,14 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 				row:    row,
 				result: buildToolResultForModel(row, modelToolName),
 			}
-			if input.Ledger != nil {
+			if useLedger {
 				input.Ledger.store(row.ToolName, row.InputJSON, toolExecutionRecord{row: row, result: slots[i].result})
 			}
 			continue
 		}
 		row.InputJSON = normalizedInput
 
-		if input.Ledger != nil && !isProjectWorkspaceQueryTool(row.ToolName) {
+		if useLedger && !isProjectWorkspaceQueryTool(row.ToolName) {
 			if previous, ok := input.Ledger.lookup(row.ToolName, row.InputJSON); ok {
 				slot := buildRepeatedToolSlot(row, modelToolName, previous)
 				persisted := false
@@ -227,6 +236,8 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 			ToolName:         row.ToolName,
 			ArgumentsJSON:    row.InputJSON,
 			MCPConfig:        mcpConfig,
+			skillFiles:       input.SkillFiles,
+			skillInstall:     input.SkillInstall,
 		})
 		row.LatencyMS = time.Since(toolStartedAt).Milliseconds()
 		if row.LatencyMS < 0 {
@@ -262,7 +273,7 @@ func (s *Service) executeAssistantToolCalls(ctx context.Context, input executeAs
 			result:    result,
 			persisted: persisted,
 		}
-		if input.Ledger != nil {
+		if useLedger {
 			input.Ledger.store(row.ToolName, row.InputJSON, toolExecutionRecord{row: row, result: result})
 		}
 	}
@@ -363,10 +374,15 @@ func (s *Service) persistToolCallResult(ctx context.Context, row *model.ToolCall
 }
 
 func buildToolResultForModel(row model.ToolCall, modelToolName string) llm.ToolResult {
+	output := row.OutputJSON
+	// 技能分块已经验证并限制为 UTF-8 文本，不能把长行误判为二进制而破坏字节分页。
+	if modelToolName != readSkillFileToolName || row.MCPServerID != 0 {
+		output = modelToolOutputForModel(output)
+	}
 	return llm.ToolResult{
 		ToolCallID: row.ToolCallID,
 		ToolName:   modelToolName,
-		OutputJSON: modelToolOutputForModel(row.OutputJSON),
+		OutputJSON: output,
 		Status:     row.Status,
 		Error:      modelToolOutputForModel(row.ErrorJSON),
 	}

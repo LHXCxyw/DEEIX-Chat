@@ -86,6 +86,7 @@ export function AppFiles() {
     onVectorizeSelected,
     onBackToList,
     onToggleRagOptOut,
+    onToggleFileLock,
   } = useFilePage();
   const stableDeleteTarget = useDialogSnapshot(deleteTarget);
   const selectedCount = selectedFileIDs.length;
@@ -94,7 +95,7 @@ export function AppFiles() {
     (file) => selectedFileIDSet.has(file.fileID) && canManuallyVectorizeFile(file),
   ).length;
   const sidebarCollapsed = !isMobileViewport && isSidebarCollapsed;
-  const selectAllDisabled = loading || files.length === 0 || bulkDeleting;
+  const selectAllDisabled = loading || bulkDeleting || files.every((file) => file.locked);
   const contentDeleting = Boolean(selectedFile && deletingFileID === selectedFile.fileID);
 
   return (
@@ -182,6 +183,7 @@ export function AppFiles() {
             onDownload={downloadPreview}
             onDeleteRequest={onDeleteRequest}
             onToggleRagOptOut={onToggleRagOptOut}
+            onToggleFileLock={onToggleFileLock}
             onVectorize={onVectorizeFile}
           />
           <ContentPreview

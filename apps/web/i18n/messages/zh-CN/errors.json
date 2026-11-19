@@ -229,6 +229,7 @@
     "apiKeysRequired": "API Keys 不能为空。",
     "circuitBreakerDisabled": "模型熔断未开启，请先启用后再执行此操作。",
     "emptyResponse": "模型返回了空响应。",
+    "reasoningOnly": "模型只返回了思考内容，没有正文。通常是思考耗尽了输出预算或被上游截断：请调高该模型的最大输出 Token，或换用非推理模型后重试。",
     "invalidAdapter": "接口协议不受支持，请重新选择协议。",
     "invalidApiKeysConfig": "API Keys 配置无效。",
     "invalidCompatible": "兼容模式无效。",
@@ -470,7 +471,14 @@
   "skill": {
     "invalidId": "技能 ID 无效。",
     "notFound": "技能不存在。",
-    "tooManyIds": "选择的技能过多。"
+    "tooManyIds": "选择的技能过多。",
+    "githubSourceUnavailable": "找不到公开的 GitHub 仓库、分支或技能目录。",
+    "githubRefAmbiguous": "无法唯一确定分支和目录，请填写完整的分支引用或提交 SHA，以及仓库内路径。",
+    "githubRateLimited": "GitHub 请求已达上限，请稍后重试或上传 ZIP。",
+    "githubUnavailable": "暂时无法从 GitHub 下载技能，请稍后重试或上传 ZIP。",
+    "importTooLarge": "技能压缩包或配套文件超过安装限制。",
+    "importNotFound": "安装预览已失效，请重新选择来源。",
+    "resourceQuotaExceeded": "个人技能文件已达到 32 MiB 存储上限，请删除不再使用的技能。"
   },
   "skillTrigger": {
     "alreadyExists": "技能触发器已存在。"

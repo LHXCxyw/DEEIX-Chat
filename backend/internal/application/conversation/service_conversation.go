@@ -53,10 +53,19 @@ type ListConversationsInput struct {
 }
 
 // CreateConversation 创建用户新会话。
-func (s *Service) CreateConversation(ctx context.Context, userID uint, title string, modelName string, projectPublicID string) (*model.Conversation, error) {
+// systemPrompt 为新会话直接填写的会话级提示词；留空时沿用全局默认快照。
+func (s *Service) CreateConversation(ctx context.Context, userID uint, title string, modelName string, projectPublicID string, systemPrompt string) (*model.Conversation, error) {
 	normalizedTitle := strings.TrimSpace(title)
 	if normalizedTitle == "" {
 		normalizedTitle = "新对话"
+	}
+
+	normalizedSystemPrompt := strings.TrimSpace(systemPrompt)
+	if exceedsRuneLimit(normalizedSystemPrompt, conversationSystemPromptMaxChars) {
+		return nil, ErrInvalidConversationSystemPrompt
+	}
+	if normalizedSystemPrompt == "" {
+		normalizedSystemPrompt = strings.TrimSpace(s.cfg.Snapshot().DefaultSystemPrompt)
 	}
 
 	normalizedModel := strings.TrimSpace(modelName)
@@ -91,7 +100,7 @@ func (s *Service) CreateConversation(ctx context.Context, userID uint, title str
 		ProjectID:       projectID,
 		PublicID:        normalizePublicID(uuid.NewString()),
 		Title:           normalizedTitle,
-		SystemPrompt:    strings.TrimSpace(s.cfg.Snapshot().DefaultSystemPrompt),
+		SystemPrompt:    normalizedSystemPrompt,
 		LabelsJSON:      "[]",
 		Model:           normalizedModel,
 		Provider:        inferProvider(normalizedModel),

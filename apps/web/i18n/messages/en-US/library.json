@@ -59,5 +59,19 @@
   "skillUpdated": "Skill updated",
   "skillUpdateFailed": "Failed to update skill",
   "skillDeleted": "Skill deleted",
-  "skillDeleteFailed": "Failed to delete skill"
+  "skillDeleteFailed": "Failed to delete skill",
+  "importSkill": "Import skill",
+  "importSkillTitle": "Import a skill ZIP",
+  "importSkillDescription": "Upload a skill directory ZIP containing SKILL.md, pick the directory, then import it into your skill library.",
+  "githubInstallViaChat": "Installing from GitHub now happens in chat: mention the repository or skill directory URL in any conversation and the AI will install it into your skill library.",
+  "skillZipFile": "ZIP file",
+  "selectSkillDirectory": "Select skill directory",
+  "skillAttachments": "Attached files",
+  "downloadSkillFile": "Download file",
+  "skillFileDownloadFailed": "Failed to download file",
+  "skillImportFailed": "Failed to import skill",
+  "skillImported": "Skill imported",
+  "importing": "Working",
+  "continue": "Continue",
+  "confirmImport": "Confirm import"
 }

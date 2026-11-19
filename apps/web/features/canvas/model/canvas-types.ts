@@ -35,11 +35,32 @@ export type PromptGraphNode = GraphNodeBase & {
   text: string;
 };
 
+// 生成参数快照：产物脱离生成节点后仍保留「生成时」的完整配置，
+// 供素材节点的元数据面板与悬停操作使用。
+export type CanvasGenerationMeta = {
+  prompt?: string;
+  model?: string | null;
+  modelScope?: "platform" | "user";
+  userModelID?: number;
+  options?: ConversationOptions;
+  resultCount?: number;
+  mediaType?: CanvasMediaType;
+  operation?: CanvasOperation;
+  // 生成发起时间（毫秒时间戳）
+  createdAt?: number;
+  sourceGenerateID?: string | null;
+};
+
 // 参考图节点：持有一张已上传的参考图片
 export type ImageGraphNode = GraphNodeBase & {
   kind: "image";
   reference: CanvasNodeReference | null;
+  // 图片原始像素尺寸：节点按图片宽高比自适应显示，仅受最大尺寸限制
+  imageWidth?: number;
+  imageHeight?: number;
   previewURL?: string;
+  // 由生成结果脱线而来的素材：记录生成时的全部参数
+  generation?: CanvasGenerationMeta;
   uploading?: boolean;
   // 预览加载状态：仅运行时使用（fileID -> objectURL 拉取过程），不持久化
   previewLoading?: boolean;
@@ -52,6 +73,8 @@ export type MediaGraphNode = GraphNodeBase & {
   mediaKind: CanvasMediaKind;
   reference: CanvasNodeReference | null;
   previewURL?: string;
+  // 由生成结果脱线而来的媒体素材：记录生成时的全部参数
+  generation?: CanvasGenerationMeta;
   uploading?: boolean;
   // 预览加载状态：仅运行时使用（fileID -> objectURL 拉取过程），不持久化
   previewLoading?: boolean;
@@ -121,6 +144,8 @@ export type OutputGraphNode = GraphNodeBase & {
   prompt?: string;
   model?: string;
   sourceGenerateID?: string | null;
+  // 生成时参数快照：产物脱线为素材节点后随之迁移
+  generation?: CanvasGenerationMeta;
   errorMessage?: string;
   errorDetail?: string;
   completedAt?: number;
@@ -214,11 +239,43 @@ export const GRAPH_NODE_SIZES: Record<GraphNodeKind, { width: number; height: nu
     Object.values(CANVAS_NODE_REGISTRY).map((entry) => [entry.kind, entry.size] as const),
   ) as Record<GraphNodeKind, { width: number; height: number }>;
 
-// 节点尺寸入参：媒体类型决定生成 / 输出节点的工作流尺寸，素材类型决定音频素材的横向尺寸
-export type GraphNodeSizeInput = { kind: GraphNodeKind; mediaType?: CanvasMediaType; mediaKind?: CanvasMediaKind };
+// 节点尺寸入参：媒体类型决定生成 / 输出节点的工作流尺寸，
+// 素材类型决定音频素材的横向尺寸，图片像素尺寸决定参考图节点的宽高比
+export type GraphNodeSizeInput = {
+  kind: GraphNodeKind;
+  mediaType?: CanvasMediaType;
+  mediaKind?: CanvasMediaKind;
+  imageWidth?: number;
+  imageHeight?: number;
+};
+
+// 参考图节点：图片显示区最大 360×320，节点整体再叠加 32px 名称条
+const IMAGE_NODE_MAX_WIDTH = 360;
+const IMAGE_NODE_MAX_HEIGHT = 320;
+const IMAGE_NODE_MIN_WIDTH = 140;
+const IMAGE_NODE_MIN_HEIGHT = 100;
+const IMAGE_NODE_NAME_BAR = 32;
+
+// 按图片宽高比适配显示尺寸：仅做最大值限制，不再强制方形卡片
+function imageNodeSize(width: number, height: number): { width: number; height: number } | null {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  const scale = Math.min(IMAGE_NODE_MAX_WIDTH / width, IMAGE_NODE_MAX_HEIGHT / height);
+  return {
+    width: Math.max(IMAGE_NODE_MIN_WIDTH, Math.round(width * scale)),
+    height: Math.max(IMAGE_NODE_MIN_HEIGHT, Math.round(height * scale)) + IMAGE_NODE_NAME_BAR,
+  };
+}
 
 // 生成节点与输出在视觉上合并为单一媒体节点，尺寸固定以保证端口几何稳定
 export function graphNodeSize(node: GraphNodeSizeInput): { width: number; height: number } {
+  if (node.kind === "image" && node.imageWidth && node.imageHeight) {
+    const fitted = imageNodeSize(node.imageWidth, node.imageHeight);
+    if (fitted) {
+      return fitted;
+    }
+  }
   const entry = CANVAS_NODE_REGISTRY[node.kind];
   const byMediaType = node.mediaType ? entry.sizeByMediaType?.[node.mediaType] : undefined;
   if (byMediaType) {
@@ -248,6 +305,10 @@ export type PersistedGraphNodeBase = {
 export type PersistedPromptGraphNode = PersistedGraphNodeBase & { kind: "prompt"; text: string };
 export type PersistedImageGraphNode = PersistedGraphNodeBase & {
   kind: "image"; reference: CanvasNodeReference | null; uploading?: boolean;
+  // 图片实际像素尺寸，用于恢复节点自适应后的宽高
+  imageWidth?: number; imageHeight?: number;
+  // 生成时参数快照（仅由生成结果脱线而来的素材节点存在）
+  generation?: CanvasGenerationMeta;
 };
 export type PersistedGenerateGraphNode = PersistedGraphNodeBase & {
   kind: "generate"; mediaType?: CanvasMediaType; model: string | null; options?: ConversationOptions; resultCount: number;
@@ -266,11 +327,15 @@ export type PersistedGenerateGraphNode = PersistedGraphNodeBase & {
 // 参考媒体节点：持久化素材类型与引用
 export type PersistedMediaGraphNode = PersistedGraphNodeBase & {
   kind: "media"; mediaKind?: CanvasMediaKind; reference: CanvasNodeReference | null; uploading?: boolean;
+  // 生成时参数快照（仅由生成结果脱线而来的媒体素材存在）
+  generation?: CanvasGenerationMeta;
 };
 export type PersistedOutputGraphNode = PersistedGraphNodeBase & {
   kind: "output"; mediaType?: CanvasMediaType; status: "empty" | "running" | "done" | "error";
   fileID?: string; fileName?: string; mimeType?: string; sizeBytes?: number;
   prompt?: string; model?: string; sourceGenerateID?: string | null;
+  // 生成时参数快照：用于产物脱线为素材后的元数据显示
+  generation?: CanvasGenerationMeta;
   errorMessage?: string; errorDetail?: string; completedAt?: number; durationMs?: number; durationSeconds?: number;
   pendingRetry?: OutputPendingRetry;
   // 运行中任务的恢复引用（仅运行期间存在）

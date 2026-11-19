@@ -2696,6 +2696,25 @@ func (r *Repo) UpdateFileObjectRAGOptOut(ctx context.Context, userID uint, fileI
 	return &result, nil
 }
 
+// UpdateFileObjectLocked 更新文件级锁定状态；锁定后删除操作会被拒绝。
+func (r *Repo) UpdateFileObjectLocked(ctx context.Context, userID uint, fileID string, locked bool) (*domainconversation.FileObject, error) {
+	var item models.FileObject
+	if err := r.db.WithContext(ctx).
+		Where("user_id = ? AND status = ? AND file_id = ?", userID, "active", fileID).
+		First(&item).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, repository.ErrFileNotFound
+		}
+		return nil, dberror.Translate(err)
+	}
+	item.Locked = locked
+	if err := r.db.WithContext(ctx).Save(&item).Error; err != nil {
+		return nil, dberror.Translate(err)
+	}
+	result := toFileObjectDomain(item)
+	return &result, nil
+}
+
 // TouchFileObjectLastAccessedAt 更新文件最近使用时间。
 func (r *Repo) TouchFileObjectLastAccessedAt(ctx context.Context, userID uint, fileID string, accessedAt time.Time) error {
 	return dberror.Translate(r.db.WithContext(ctx).
@@ -2787,112 +2806,112 @@ func buildSingleFileKindWhereClause(filterKind string) (string, []any) {
 		return "(LOWER(mime_type) = ? OR LOWER(file_name) LIKE ?)", []any{"application/pdf", "%.pdf"}
 	case "spreadsheet":
 		return "(" + strings.Join([]string{
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-			}, " OR ") + ")", []any{
-				"%spreadsheet%",
-				"%excel%",
-				"%csv%",
-				"%.xls",
-				"%.xlsx",
-				"%.csv",
-				"%.ods",
-			}
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+		}, " OR ") + ")", []any{
+			"%spreadsheet%",
+			"%excel%",
+			"%csv%",
+			"%.xls",
+			"%.xlsx",
+			"%.csv",
+			"%.ods",
+		}
 	case "presentation":
 		return "(" + strings.Join([]string{
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-			}, " OR ") + ")", []any{
-				"%presentation%",
-				"%powerpoint%",
-				"%.ppt",
-				"%.pptx",
-				"%.odp",
-			}
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+		}, " OR ") + ")", []any{
+			"%presentation%",
+			"%powerpoint%",
+			"%.ppt",
+			"%.pptx",
+			"%.odp",
+		}
 	case "document":
 		return "(" + strings.Join([]string{
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-			}, " OR ") + ")", []any{
-				"%word%",
-				"%rtf%",
-				"%opendocument.text%",
-				"%.doc",
-				"%.docx",
-				"%.rtf",
-				"%.odt",
-				"%.pages",
-			}
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+		}, " OR ") + ")", []any{
+			"%word%",
+			"%rtf%",
+			"%opendocument.text%",
+			"%.doc",
+			"%.docx",
+			"%.rtf",
+			"%.odt",
+			"%.pages",
+		}
 	case "code":
 		return "(" + strings.Join([]string{
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(mime_type) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-				"LOWER(file_name) LIKE ?",
-			}, " OR ") + ")", []any{
-				"text/%",
-				"%json%",
-				"%javascript%",
-				"%typescript%",
-				"%xml%",
-				"%html%",
-				"%css%",
-				"%yaml%",
-				"%toml%",
-				"%sql%",
-				"%markdown%",
-				"%.js",
-				"%.jsx",
-				"%.ts",
-				"%.tsx",
-				"%.json",
-				"%.html",
-				"%.css",
-				"%.md",
-				"%.xml",
-				"%.yaml",
-				"%.yml",
-				"%.toml",
-				"%.sql",
-				"%.sh",
-				"%.py",
-			}
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(mime_type) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+			"LOWER(file_name) LIKE ?",
+		}, " OR ") + ")", []any{
+			"text/%",
+			"%json%",
+			"%javascript%",
+			"%typescript%",
+			"%xml%",
+			"%html%",
+			"%css%",
+			"%yaml%",
+			"%toml%",
+			"%sql%",
+			"%markdown%",
+			"%.js",
+			"%.jsx",
+			"%.ts",
+			"%.tsx",
+			"%.json",
+			"%.html",
+			"%.css",
+			"%.md",
+			"%.xml",
+			"%.yaml",
+			"%.yml",
+			"%.toml",
+			"%.sql",
+			"%.sh",
+			"%.py",
+		}
 	default:
 		return "", nil
 	}
@@ -2968,6 +2987,10 @@ func (r *Repo) DeleteFileObjectAndReleaseQuota(
 			if err := ensureFileObjectUnreferencedByActiveConversations(tx, userID, fileID); err != nil {
 				return err
 			}
+		}
+		// 文件级锁定优先于其它校验：锁定即表示用户明确保留该文件，任何删除路径都不得落库。
+		if deletedFile.Locked {
+			return repository.ErrFileLocked
 		}
 		if err := ensureFileObjectUnreferencedByUserAvatars(tx, fileID); err != nil {
 			return err
@@ -4653,6 +4676,7 @@ func toFileObjectDomain(item models.FileObject) domainconversation.FileObject {
 		ProcessingStartedAt:    item.ProcessingStartedAt,
 		ProcessingCompletedAt:  item.ProcessingCompletedAt,
 		RAGOptOut:              item.RAGOptOut,
+		Locked:                 item.Locked,
 		CreatedAt:              item.CreatedAt,
 		UpdatedAt:              item.UpdatedAt,
 	}
@@ -4709,6 +4733,7 @@ func toFileObjectModel(item *domainconversation.FileObject) models.FileObject {
 		ProcessingStartedAt:    item.ProcessingStartedAt,
 		ProcessingCompletedAt:  item.ProcessingCompletedAt,
 		RAGOptOut:              item.RAGOptOut,
+		Locked:                 item.Locked,
 	}
 }
 

@@ -106,6 +106,9 @@ storage:
   s3:
     # Required when storage.backend is s3.
     endpoint: ""
+    # Optional. Public base URL used to sign client-facing media links (edge acceleration domain).
+    # Falls back to endpoint when empty.
+    public_base_url: ""
     region: auto
     bucket: ""
     prefix: ""

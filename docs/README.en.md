@@ -452,6 +452,7 @@ Static configuration environment variables:
 | Storage | `STORAGE_BACKEND` | `local` or `s3`. |
 | Local storage | `STORAGE_ROOT_DIR` | Local file storage directory. |
 | S3 storage | `STORAGE_S3_ENDPOINT` | S3-compatible endpoint. |
+| S3 storage | `STORAGE_S3_PUBLIC_BASE_URL` | Public base URL used to sign media direct links (edge acceleration domain); falls back to the endpoint when empty. |
 | S3 storage | `STORAGE_S3_REGION` | S3 region; required when S3 storage is enabled. |
 | S3 storage | `STORAGE_S3_BUCKET` | S3 bucket; required when S3 storage is enabled. |
 | S3 storage | `STORAGE_S3_PREFIX` | S3 object prefix. |

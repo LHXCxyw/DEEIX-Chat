@@ -471,6 +471,7 @@ docker compose logs app
 | 存储 | `STORAGE_BACKEND` | `local` 或 `s3`。 |
 | 本地存储 | `STORAGE_ROOT_DIR` | 本地文件存储目录。 |
 | S3 存储 | `STORAGE_S3_ENDPOINT` | S3 兼容服务 endpoint。 |
+| S3 存储 | `STORAGE_S3_PUBLIC_BASE_URL` | 签发媒体直链用的对外地址（如边缘加速域名）；留空则沿用 endpoint。 |
 | S3 存储 | `STORAGE_S3_REGION` | S3 region；使用 S3 时必填。 |
 | S3 存储 | `STORAGE_S3_BUCKET` | S3 bucket；使用 S3 时必填。 |
 | S3 存储 | `STORAGE_S3_PREFIX` | S3 对象前缀。 |

@@ -13,6 +13,8 @@ var (
 	ErrInvalidKey = errors.New("invalid object key")
 	// ErrNotFound 表示对象不存在。
 	ErrNotFound = errors.New("object not found")
+	// ErrPresignUnsupported 表示当前存储实现不支持签发直链。
+	ErrPresignUnsupported = errors.New("object storage presign unsupported")
 )
 
 // PutOptions 描述写入对象时的元信息。
@@ -35,4 +37,7 @@ type Store interface {
 	Open(ctx context.Context, key string) (io.ReadCloser, ObjectInfo, error)
 	Delete(ctx context.Context, key string) error
 	Materialize(ctx context.Context, key string) (string, func(), error)
+	// PresignGet 签发对象的限时读取地址，供客户端直连对象存储；
+	// 实现不支持签发时返回 ErrPresignUnsupported。
+	PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error)
 }

@@ -133,6 +133,14 @@
     "enabledToast": "已允许该文件用于智能检索",
     "disabledToast": "已停止该文件参与智能检索"
   },
+  "lock": {
+    "lock": "锁定文件",
+    "unlock": "解除锁定",
+    "locked": "已锁定",
+    "lockedHint": "文件已锁定：禁止删除，也不会被全选或批量清理",
+    "lockedToast": "文件已锁定，批量清理时会自动跳过",
+    "unlockedToast": "已解除文件锁定"
+  },
   "toasts": {
     "sessionExpired": "登录状态已失效",
     "viewAfterLogin": "请重新登录后再查看文件。",

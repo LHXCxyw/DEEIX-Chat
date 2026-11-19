@@ -1,16 +1,18 @@
 "use client";
 
-import { Ellipsis, Keyboard, RotateCcw, Sparkles, X } from "lucide-react";
+import { Check, Ellipsis, Keyboard, RotateCcw, Sparkles, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { CanvasModelSelect } from "@/features/canvas/components/canvas-model-select";
+import { useCanvasSkillCatalog } from "@/features/canvas/hooks/use-canvas-skill-catalog";
 import type { CanvasModelOption } from "@/features/canvas/model/canvas-image-options";
 import {
   DEFAULT_IMAGE_PROMPT_ENHANCEMENT,
   DEFAULT_VIDEO_PROMPT_ENHANCEMENT,
   loadPromptEnhancement,
+  MAX_PROMPT_ENHANCEMENT_SKILLS,
   OPEN_PROMPT_ENHANCEMENT_EVENT,
   savePromptEnhancement,
   type CanvasPromptEnhancement,
@@ -34,7 +36,9 @@ export function CanvasSettingsMenu({
     image: DEFAULT_IMAGE_PROMPT_ENHANCEMENT,
     video: DEFAULT_VIDEO_PROMPT_ENHANCEMENT,
     model: null,
+    skillIDs: [],
   }));
+  const { skills, loading: skillsLoading } = useCanvasSkillCatalog(dialogOpen);
   // 面板挂到 body：避免被工具栏的定位/层叠上下文限制，导致排版挤进工具栏
   const [mounted, setMounted] = React.useState(false);
 
@@ -58,6 +62,30 @@ export function CanvasSettingsMenu({
     () => textModels.find((item) => item.platformModelName === config.model) ?? null,
     [config.model, textModels],
   );
+
+  // 目录加载完成后剔除已删除 / 停用的技能，避免优化请求因无效技能失败
+  React.useEffect(() => {
+    if (!dialogOpen || skillsLoading) {
+      return;
+    }
+    const available = new Set(skills.map((item) => item.id));
+    setConfig((current) => {
+      const next = current.skillIDs.filter((id) => available.has(id));
+      return next.length === current.skillIDs.length ? current : { ...current, skillIDs: next };
+    });
+  }, [dialogOpen, skills, skillsLoading]);
+
+  const toggleSkill = (id: number) => {
+    setConfig((current) => {
+      if (current.skillIDs.includes(id)) {
+        return { ...current, skillIDs: current.skillIDs.filter((item) => item !== id) };
+      }
+      if (current.skillIDs.length >= MAX_PROMPT_ENHANCEMENT_SKILLS) {
+        return current;
+      }
+      return { ...current, skillIDs: [...current.skillIDs, id] };
+    });
+  };
 
   const save = () => {
     savePromptEnhancement(config);
@@ -107,7 +135,7 @@ export function CanvasSettingsMenu({
       {/* 提示词优化配置 */}
       {mounted && dialogOpen ? createPortal(
         <div data-canvas-ui="prompt-enhancement-dialog" className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-background/40 p-4 backdrop-blur-sm" onPointerDown={(event) => event.stopPropagation()}>
-          <div className="w-full max-w-lg rounded-2xl border border-border/60 bg-background/95 p-4 shadow-2xl">
+          <div className="max-h-[min(90vh,760px)] w-full max-w-lg overflow-y-auto rounded-2xl border border-border/60 bg-background/95 p-4 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-sm font-semibold">{t("promptEnhancement")}</h2>
               <button type="button" aria-label={t("close")} title={t("close")} className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={() => setDialogOpen(false)}>
@@ -128,6 +156,49 @@ export function CanvasSettingsMenu({
                 <p className="rounded-lg bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground">{t("noTextModels")}</p>
               )}
               <p className="text-[10px] leading-relaxed text-muted-foreground/80">{t("textModelHint")}</p>
+            </div>
+            <div className="mb-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-foreground/80">{t("skills")}</span>
+                {config.skillIDs.length > 0 ? (
+                  <span className="text-[10px] tabular-nums text-muted-foreground">
+                    {t("selectedSkills", { count: config.skillIDs.length, limit: MAX_PROMPT_ENHANCEMENT_SKILLS })}
+                  </span>
+                ) : null}
+              </div>
+              <div className="max-h-32 overflow-y-auto rounded-xl border border-border/60 bg-background/80 p-1">
+                {skillsLoading ? (
+                  <p className="px-2 py-2 text-[11px] text-muted-foreground">{t("skillsLoading")}</p>
+                ) : skills.length === 0 ? (
+                  <p className="px-2 py-2 text-[11px] text-muted-foreground">{t("noSkills")}</p>
+                ) : skills.map((skill) => {
+                  const selected = config.skillIDs.includes(skill.id);
+                  const disabled = !selected && config.skillIDs.length >= MAX_PROMPT_ENHANCEMENT_SKILLS;
+                  return (
+                    <button
+                      key={skill.id}
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed={selected}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] transition-colors",
+                        selected ? "bg-primary/10 text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                        disabled && "cursor-not-allowed opacity-45",
+                      )}
+                      onClick={() => toggleSkill(skill.id)}
+                    >
+                      <span className={cn("flex size-3.5 shrink-0 items-center justify-center rounded-[4px] border", selected ? "border-primary bg-primary text-primary-foreground" : "border-border/70")}>
+                        {selected ? <Check className="size-2.5" strokeWidth={3} /> : null}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{skill.trigger || skill.title}</span>
+                      <span className="shrink-0 text-[9px] text-muted-foreground/70">
+                        {skill.scope === "builtin" ? t("builtinSkill") : t("mineSkill")}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] leading-relaxed text-muted-foreground/80">{t("skillsHint")}</p>
             </div>
             <label className="block space-y-1.5">
               <span className="text-[11px] font-medium text-foreground/80">{t("imageEnhancement")}</span>

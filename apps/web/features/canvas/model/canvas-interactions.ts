@@ -150,11 +150,14 @@ export type FrameRefitElement = {
   frameID?: string | null;
 };
 
+// Frame 标题栏高度（渲染层 h-12）；顶部内边距必须额外留出标题栏，否则成员会压住表头
+export const FRAME_HEADER_HEIGHT = 48;
+
 // 成员包围盒 + 内边距（顶部预留标题栏），用于成员减少后的收缩回弹
 export function frameFitBounds(
   members: ReadonlyArray<FrameRefitElement>,
   padding = 24,
-  topPadding = padding,
+  topPadding = padding + FRAME_HEADER_HEIGHT,
 ): ElasticCanvasBounds {
   const minX = Math.min(...members.map((item) => item.x)) - padding;
   const minY = Math.min(...members.map((item) => item.y)) - topPadding;
@@ -168,7 +171,7 @@ export function frameUnionBounds(
   frame: ElasticCanvasBounds,
   members: ReadonlyArray<FrameRefitElement>,
   padding = 24,
-  topPadding = padding,
+  topPadding = padding + FRAME_HEADER_HEIGHT,
 ): ElasticCanvasBounds {
   let { x, y, width, height } = frame;
   let right = x + width;
@@ -182,14 +185,71 @@ export function frameUnionBounds(
   return { x, y, width: right - x, height: bottom - y };
 }
 
-// 成员增减后重算 Frame 边界：仅调整承载成员发生变化且未锁定/未折叠的 Frame。
-// 成员增加时只向外扩展；成员减少时收缩回剩余内容包围盒；成员清空时回弹到最小尺寸。
+// 组自动排版后避免与相邻组重叠：按最小位移把整个组推离其他组，
+// 返回需要应用的偏移量（无重叠时为 0,0）。
+export function frameClearanceOffset(
+  frame: Pick<ElasticCanvasBounds, "x" | "y" | "width" | "height">,
+  others: ReadonlyArray<Pick<ElasticCanvasBounds, "x" | "y" | "width" | "height">>,
+  gap = 32,
+): { dx: number; dy: number } {
+  let dx = 0;
+  let dy = 0;
+  for (let pass = 0; pass < 8; pass++) {
+    const rect = { x: frame.x + dx, y: frame.y + dy, width: frame.width, height: frame.height };
+    const hit = others.find((other) =>
+      rect.x < other.x + other.width + gap &&
+      rect.x + rect.width + gap > other.x &&
+      rect.y < other.y + other.height + gap &&
+      rect.y + rect.height + gap > other.y);
+    if (!hit) {
+      break;
+    }
+    const moves = [
+      { dx: hit.x - (rect.x + rect.width) - gap, dy: 0 },
+      { dx: hit.x + hit.width - rect.x + gap, dy: 0 },
+      { dx: 0, dy: hit.y - (rect.y + rect.height) - gap },
+      { dx: 0, dy: hit.y + hit.height - rect.y + gap },
+    ].sort((a, b) => Math.abs(a.dx) + Math.abs(a.dy) - (Math.abs(b.dx) + Math.abs(b.dy)));
+    const move = moves[0];
+    dx += move.dx;
+    dy += move.dy;
+  }
+  return { dx, dy };
+}
+
+// 修复历史数据：成员顶边侵入 Frame 表头时向上扩展 Frame。
+// 只增加 Frame 高度，不移动任何内容，避免旧画布里的节点继续压住组表头。
+export function liftFramesAboveHeader<T extends CanvasDecoration>(
+  members: ReadonlyArray<FrameRefitElement>,
+  decorations: ReadonlyArray<T>,
+  padding = 24,
+  headerHeight = FRAME_HEADER_HEIGHT,
+): T[] {
+  return decorations.map((decoration) => {
+    if (decoration.kind !== "frame" || decoration.locked || decoration.collapsed) {
+      return decoration;
+    }
+    const contained = members.filter((item) => item.id !== decoration.id && item.frameID === decoration.id);
+    if (contained.length === 0) {
+      return decoration;
+    }
+    const top = Math.min(...contained.map((item) => item.y)) - padding - headerHeight;
+    if (decoration.y <= top) {
+      return decoration;
+    }
+    return { ...decoration, y: top, height: decoration.y + decoration.height - top };
+  });
+}
+
+// 成员位置或数量变化后重算 Frame 边界：未锁定 / 未折叠的 Frame 始终贴合成员内容包围盒。
+// 不再只扩不缩——成员在组内移动或整理后，边框会同步收拢，避免留下大片空白。
+// 成员清空时回弹到最小尺寸；从未承载成员的组保持用户创建时的尺寸。
 export function refitFrameDecorations<T extends CanvasDecoration>(
   prevElements: ReadonlyArray<FrameRefitElement>,
   nextElements: ReadonlyArray<FrameRefitElement>,
   decorations: ReadonlyArray<T>,
   padding = 24,
-  topPadding = padding,
+  topPadding = padding + FRAME_HEADER_HEIGHT,
 ): T[] {
   const frameIDs = new Set(decorations.filter((item) => item.kind === "frame").map((item) => item.id));
   if (frameIDs.size === 0) {
@@ -217,12 +277,12 @@ export function refitFrameDecorations<T extends CanvasDecoration>(
     }
     const before = prevMembership.get(decoration.id) ?? new Set<string>();
     const after = nextMembership.get(decoration.id) ?? new Set<string>();
-    const unchanged = before.size === after.size && [...after].every((id) => before.has(id));
-    if (unchanged) {
-      return decoration;
-    }
     const members = nextElements.filter((element) => after.has(element.id));
     if (members.length === 0) {
+      if (before.size === 0) {
+        // 从未承载成员（用户新建的空组）：保持原尺寸
+        return decoration;
+      }
       // 成员清空：回弹到最小尺寸，锚定原位置
       return {
         ...decoration,
@@ -230,19 +290,20 @@ export function refitFrameDecorations<T extends CanvasDecoration>(
         height: Math.min(decoration.height, FRAME_REFIT_MIN_SIZE.height),
       };
     }
-    if (after.size > before.size) {
-      // 成员增加：向外扩展以容纳新成员
-      return { ...decoration, ...frameUnionBounds(decoration, members, padding, topPadding) };
-    }
-    // 成员减少：收缩回剩余内容的最小包围盒
+    // 不论成员增减还是仅在组内移动，都重新贴合内容包围盒：既收缩也扩展
     const fitted = frameFitBounds(members, padding, topPadding);
-    return {
+    const next = {
       ...decoration,
       x: fitted.x,
       y: fitted.y,
       width: Math.max(FRAME_REFIT_MIN_SIZE.width, fitted.width),
       height: Math.max(FRAME_REFIT_MIN_SIZE.height, fitted.height),
     };
+    if (decoration.x === next.x && decoration.y === next.y &&
+      decoration.width === next.width && decoration.height === next.height) {
+      return decoration;
+    }
+    return next;
   });
 }
 

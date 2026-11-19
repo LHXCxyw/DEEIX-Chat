@@ -1338,6 +1338,9 @@ export function CanvasNodeInspector({
         markers.length > 0
           ? `提示词中的 ${markers.join("、")} 是素材引用标记，必须原样保留，不要改写、删除或改动序号。`
           : "",
+        config.skillIDs.length > 0
+          ? "如果本轮提供了技能说明，请遵循其中的优化规则、术语和输出格式；与上述通用要求冲突时以技能说明为准。"
+          : "",
         guidance ? `额外要求：${guidance}。` : "",
         `原提示词：${promptForModelWithAssets(prompt, resolveAssetKind)}`,
       ].filter(Boolean).join("\n");
@@ -1347,6 +1350,8 @@ export function CanvasNodeInspector({
         clientRunID: createRunID("canvas-opt"),
         model: config.model,
         messages: [{ role: "user", content: instruction }],
+        // 通过临时对话加载所选技能：技能说明作为系统上下文参与定向优化
+        ...(config.skillIDs.length > 0 ? { skillIDs: config.skillIDs } : {}),
         stream: true,
       }, {
         onTextSnapshot: (snapshot) => {

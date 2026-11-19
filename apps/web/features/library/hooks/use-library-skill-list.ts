@@ -4,7 +4,20 @@ import { toast } from "sonner";
 
 import { orderSkills, type SkillListItem, skillKey } from "@/features/library/model/library-skill-list";
 import { useLocalizedErrorMessage } from "@/i18n/use-localized-error";
-import { createMySkill, deleteMySkill, getVisibleSkill, listMySkills, listVisibleSkills, updateMySkill } from "@/shared/api/skills";
+import {
+  confirmMySkillImport,
+  createMySkill,
+  deleteMySkill,
+  downloadMySkillFile,
+  getVisibleSkill,
+  listMySkillFiles,
+  listMySkills,
+  listVisibleSkills,
+  previewMySkillImport,
+  startMySkillImportFromZip,
+  updateMySkill,
+  type SkillFile,
+} from "@/shared/api/skills";
 import type { SkillDTO } from "@/shared/api/skills-types";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 import { skillFormIsWithinLimits, skillPayloadFromForm, skillPayloadIsComplete, type SkillFormValue } from "@/entities/skill";
@@ -21,6 +34,8 @@ export function useLibrarySkillList() {
   const [items, setItems] = React.useState<SkillListItem[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
+  const [skillFiles, setSkillFiles] = React.useState<{ id: number; files: SkillFile[] } | null>(null);
+  const filesRequest = React.useRef(0);
 
   const reload = React.useCallback(async () => {
     setLoading(true);
@@ -104,6 +119,75 @@ export function useLibrarySkillList() {
     }
   }, [resolveErrorMessage, t]);
 
+  const loadMySkillFiles = React.useCallback(async (id: number) => {
+    const request = ++filesRequest.current;
+    setSkillFiles(null);
+    try {
+      const token = await resolveAccessToken();
+      if (!token) return;
+      const files = await listMySkillFiles(token, id);
+      if (request === filesRequest.current) setSkillFiles({ id, files });
+    } catch (error) {
+      if (request === filesRequest.current) {
+        toast.error(t("skillsLoadFailed"), { description: resolveErrorMessage(error) });
+      }
+    }
+  }, [resolveErrorMessage, t]);
+
+  // GitHub 安装改为对话内由内置技能安装能力完成，这里只保留技能目录 ZIP 上传。
+  const beginImport = React.useCallback(async (file: File | null) => {
+    if (!file) return null;
+    const token = await resolveAccessToken();
+    if (!token) return null;
+    try {
+      return await startMySkillImportFromZip(token, file);
+    } catch (error) {
+      toast.error(t("skillImportFailed"), { description: resolveErrorMessage(error) });
+      throw error;
+    }
+  }, [resolveErrorMessage, t]);
+
+  const previewImport = React.useCallback(async (tokenValue: string, path: string) => {
+    const token = await resolveAccessToken();
+    if (!token) return null;
+    try {
+      return await previewMySkillImport(token, tokenValue, path);
+    } catch (error) {
+      toast.error(t("skillImportFailed"), { description: resolveErrorMessage(error) });
+      throw error;
+    }
+  }, [resolveErrorMessage, t]);
+
+  const confirmImport = React.useCallback(async (tokenValue: string) => {
+    const token = await resolveAccessToken();
+    if (!token) return null;
+    try {
+      const data = await confirmMySkillImport(token, tokenValue);
+      setItems((current) => orderSkills([...current.filter((item) => item.id !== data.skill.id), data.skill]));
+      toast.success(t("skillImported"));
+      return data.skill;
+    } catch (error) {
+      toast.error(t("skillImportFailed"), { description: resolveErrorMessage(error) });
+      throw error;
+    }
+  }, [resolveErrorMessage, t]);
+
+  const downloadSkillFile = React.useCallback(async (id: number, file: SkillFile) => {
+    const token = await resolveAccessToken();
+    if (!token) return;
+    try {
+      const blob = await downloadMySkillFile(token, id, file.path);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = file.path.split("/").pop() || "file";
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      toast.error(t("skillFileDownloadFailed"), { description: resolveErrorMessage(error) });
+    }
+  }, [resolveErrorMessage, t]);
+
   const toggleEnabled = React.useCallback(
     async (item: SkillDTO, enabled: boolean) => {
       if (item.scope !== "user") return;
@@ -122,5 +206,5 @@ export function useLibrarySkillList() {
     [resolveErrorMessage, t],
   );
 
-  return { items, loading, saving, loadVisibleSkill, saveSkill, deleteSkill, toggleEnabled };
+  return { items, loading, saving, skillFiles, loadVisibleSkill, loadMySkillFiles, saveSkill, deleteSkill, toggleEnabled, beginImport, previewImport, confirmImport, downloadSkillFile };
 }

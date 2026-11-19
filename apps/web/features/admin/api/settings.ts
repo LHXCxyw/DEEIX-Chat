@@ -54,6 +54,22 @@ export async function patchAdminSettings(
   );
 }
 
+// 存储连接自检结果：ok=false 时 detail 给出失败原因（凭据、endpoint 或 bucket 不可用）。
+export type AdminStorageTestResult = {
+  ok: boolean;
+  backend: string;
+  directLinks: boolean;
+  detail?: string;
+};
+
+export async function testAdminStorage(accessToken: string): Promise<AdminStorageTestResult> {
+  return authedRequest<AdminStorageTestResult>(
+    "/api/v1/admin/settings/storage/test",
+    { method: "POST", accessToken },
+    true,
+  );
+}
+
 export async function getAdminTikaRuntime(accessToken: string): Promise<AdminTikaRuntimeView> {
   return authedRequest<AdminTikaRuntimeView>(
     "/api/v1/admin/settings/tika/runtime",

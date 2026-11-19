@@ -170,7 +170,10 @@ export type MessageProcessTraceDTO = Omit<
 
 export type TraceEventDTO = MessageTraceEventResponse;
 
-export type CreateConversationRequest = ContractCreateConversationRequest;
+// 会话创建可同时带上会话级系统提示词，避免创建后再补一次更新请求。
+export type CreateConversationRequest = ContractCreateConversationRequest & {
+  systemPrompt?: string;
+};
 
 export type CreateConversationProjectRequest = Omit<ContractCreateConversationProjectRequest, "mcpDefaultMode"> & {
   mcpDefaultMode?: ConversationProjectMCPDefaultMode;

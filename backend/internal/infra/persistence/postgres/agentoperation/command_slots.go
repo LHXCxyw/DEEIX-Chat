@@ -47,12 +47,12 @@ func (r *Repo) BindCommandContainer(ctx context.Context, lease admission.Lease, 
 
 func (r *Repo) ReleaseRecoveredCommandSlot(ctx context.Context, snapshot admission.CommandSlotSnapshot) error {
 	id := snapshot.Identity
-	if snapshot.OperationStatus != "uncertain" || snapshot.Token == "" || snapshot.OwnerUserID == 0 || !immutableIdentity.MatchString(id.ID) || !immutableIdentity.MatchString(id.Owner) || id.TaskID == "" || id.TaskID != snapshot.OperationRunID || id.OperationID != snapshot.OperationID {
+	if !admission.ReclaimableCommandSlotStatus(snapshot.OperationStatus) || snapshot.Token == "" || snapshot.OwnerUserID == 0 || !immutableIdentity.MatchString(id.ID) || !immutableIdentity.MatchString(id.Owner) || id.TaskID == "" || id.TaskID != snapshot.OperationRunID || id.OperationID != snapshot.OperationID {
 		return repository.ErrConflict
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var op models.AgentOperation
-		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("owner_user_id = ? AND operation_id = ? AND kind = ? AND status = ? AND revision = ? AND run_id = ? AND lease_owner = ? AND (lease_expires_at IS NULL OR lease_expires_at <= CURRENT_TIMESTAMP)", snapshot.OwnerUserID, snapshot.OperationID, "command", "uncertain", snapshot.OperationRevision, id.TaskID, snapshot.OperationLeaseOwner)
+		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("owner_user_id = ? AND operation_id = ? AND kind = ? AND status IN ? AND revision = ? AND run_id = ? AND lease_owner = ? AND (lease_expires_at IS NULL OR lease_expires_at <= CURRENT_TIMESTAMP)", snapshot.OwnerUserID, snapshot.OperationID, "command", admission.ReclaimableCommandSlotStatuses(), snapshot.OperationRevision, id.TaskID, snapshot.OperationLeaseOwner)
 		if snapshot.OperationLeaseUntil == nil {
 			query = query.Where("lease_expires_at IS NULL")
 		} else {

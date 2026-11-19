@@ -1,5 +1,9 @@
 {
   "groups": {
+    "storageBackend": {
+      "title": "Storage backend",
+      "description": "Choose where files are written. Following the deployment config leaves env/YAML untouched; after switching, existing files stay readable while new files go to the selected backend."
+    },
     "uploadLimits": {
       "title": "Upload limits",
       "description": "Controls attachment count, MIME allowlist, and file size limits for chat messages."
@@ -28,6 +32,11 @@
   "runtime": {
     "address": "Address",
     "testConnection": "Test connection"
+  },
+  "storage": {
+    "testConnection": "Test connection",
+    "testOk": "Connection OK",
+    "sessionExpired": "Session expired"
   },
   "embeddingStatus": {
     "title": "Vector index status",
@@ -147,6 +156,59 @@
   },
   "fields": {
     "storage": {
+      "backend": {
+        "label": "Storage mode",
+        "description": "local uses the server disk; s3 uses an S3-compatible object storage. Following the deployment config never overrides env/YAML.",
+        "options": {
+          "inherit": "Follow deployment config",
+          "local": "Local disk",
+          "s3": "S3 compatible"
+        }
+      },
+      "s3_endpoint": {
+        "label": "S3 endpoint",
+        "description": "Endpoint of the compatible service, including the scheme, for example https://s3.example.com.",
+        "placeholder": "https://s3.example.com"
+      },
+      "s3_public_base_url": {
+        "label": "Public media base URL",
+        "description": "Public address used to sign media direct links, usually the edge acceleration domain. Empty falls back to the endpoint.",
+        "placeholder": "https://cdn.example.com"
+      },
+      "s3_region": {
+        "label": "Region",
+        "description": "Object storage region. Most compatible services accept auto.",
+        "placeholder": "auto"
+      },
+      "s3_bucket": {
+        "label": "Bucket",
+        "description": "Bucket that stores uploads and generated media.",
+        "placeholder": "bucket name"
+      },
+      "s3_prefix": {
+        "label": "Object prefix",
+        "description": "Optional key prefix so several deployments can share one bucket.",
+        "placeholder": "deeix-chat/prod"
+      },
+      "s3_access_key_id": {
+        "label": "Access Key ID",
+        "description": "Credential used for object storage requests.",
+        "placeholder": "Access Key ID"
+      },
+      "s3_secret_access_key": {
+        "label": "Secret Access Key",
+        "description": "Stored encrypted; leave empty to keep the current value.",
+        "placeholder": "Secret Access Key"
+      },
+      "s3_force_path_style": {
+        "label": "Path-style access",
+        "description": "Required for custom domains and acceleration frontends. When disabled the bucket becomes a subdomain, which ordinary domains cannot resolve.",
+        "options": {
+          "inherit": "Follow deployment config",
+          "true": "Enabled",
+          "false": "Disabled"
+        }
+      },
       "max_message_files": {
         "label": "Attachment limit",
         "description": "Maximum number of attachments allowed in one chat message.",

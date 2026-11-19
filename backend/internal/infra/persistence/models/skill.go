@@ -1,5 +1,34 @@
 package models
 
+import "time"
+
+// SkillFile 保存个人技能的资源原始字节。
+type SkillFile struct {
+	SkillID   uint   `gorm:"primaryKey;autoIncrement:false"`
+	Path      string `gorm:"primaryKey;size:1024"`
+	SizeBytes int64  `gorm:"not null"`
+	IsText    bool   `gorm:"not null;default:false"`
+	Content   []byte `gorm:"not null"`
+}
+
+func (SkillFile) TableName() string { return "skill_files" }
+
+// SkillImportSnapshot 保存来源、当前候选预览或已安装结果。
+type SkillImportSnapshot struct {
+	ID               uint      `gorm:"primaryKey"`
+	OwnerUserID      uint      `gorm:"not null;index"`
+	TokenHash        string    `gorm:"size:64;not null;uniqueIndex"`
+	PreviewHash      *string   `gorm:"size:64;uniqueIndex"`
+	ExpiresAt        time.Time `gorm:"not null;index"`
+	Archive          []byte
+	Metadata         []byte
+	Payload          []byte
+	InstalledSkillID uint `gorm:"not null;default:0"`
+}
+
+// TableName 使用独立表，避免旧版暂存的账号主键与多暂存结构冲突。
+func (SkillImportSnapshot) TableName() string { return "skill_import_stages" }
+
 // Skill 记录平台内置和用户自定义的 SKILL.md 能力包。
 type Skill struct {
 	ControlPlaneModel

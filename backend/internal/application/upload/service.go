@@ -43,6 +43,7 @@ type ErrorSet struct {
 	InvalidFileName      error
 	FileNotFound         error
 	FileInUse            error
+	FileLocked           error
 	StorageQuotaExceeded error
 	FileTooLarge         error
 	MIMEBlocked          error
@@ -62,6 +63,8 @@ type Service struct {
 	uploadGates      map[string]*uploadContentGate
 	lastTouch        sync.Map
 	thumbFlight      singleflight.Group
+	directURLsMu     sync.Mutex
+	directURLs       map[string]directURLCacheEntry
 }
 
 // uploadContentGate 同一内容（用户+SHA+大小）上传的互斥闸门：token 为容量 1 的许可通道，users 记录等待者数量用于回收。
@@ -537,6 +540,13 @@ func (s *Service) deleteFile(ctx context.Context, userID uint, fileID string, op
 	}
 	deletedFile, quota, shouldRemovePhysical, err := s.repo.DeleteFileObjectAndReleaseQuota(ctx, userID, normalizedFileID, quotaBytes, options)
 	if err != nil {
+		if errors.Is(err, repository.ErrFileLocked) {
+			// 批量清理场景把锁定文件视为「跳过」而不是失败，避免一次锁定阻断整批删除。
+			if options.RequireUnreferenced {
+				return nil, false, nil
+			}
+			return nil, false, s.errFileLocked()
+		}
 		if options.RequireUnreferenced && errors.Is(err, repository.ErrConflict) {
 			return nil, false, nil
 		}
@@ -596,6 +606,19 @@ func (s *Service) UpdateFileRAGOptOut(ctx context.Context, userID uint, fileID s
 		return nil, s.errInvalidFileReference()
 	}
 	item, err := s.repo.UpdateFileObjectRAGOptOut(ctx, userID, normalizedFileID, ragOptOut)
+	if errors.Is(err, repository.ErrNotFound) || errors.Is(err, repository.ErrFileNotFound) {
+		return nil, s.errFileNotFound()
+	}
+	return item, err
+}
+
+// UpdateFileLocked 更新用户文件级锁定状态；锁定后的文件不允许删除。
+func (s *Service) UpdateFileLocked(ctx context.Context, userID uint, fileID string, locked bool) (*domainconversation.FileObject, error) {
+	normalizedFileID := strings.TrimSpace(fileID)
+	if normalizedFileID == "" {
+		return nil, s.errInvalidFileReference()
+	}
+	item, err := s.repo.UpdateFileObjectLocked(ctx, userID, normalizedFileID, locked)
 	if errors.Is(err, repository.ErrNotFound) || errors.Is(err, repository.ErrFileNotFound) {
 		return nil, s.errFileNotFound()
 	}
@@ -748,6 +771,155 @@ func (s *Service) SignedThumbnailPath(userID uint, fileID string, variant string
 	return filelink.BuildSignedThumbnailPath(cfg.JWTSecret, userID, fileID, variant, time.Now())
 }
 
+const (
+	// directURLExpiryHorizon 是对象直链过期时间相对当日 UTC 零点的偏移：
+	// 同一天内签出的地址完全一致，浏览器缓存可跨页面复用。
+	directURLExpiryHorizon = 48 * time.Hour
+	// directURLRefreshWindow 是缓存提前刷新的余量，避免地址在命中缓存的瞬间过期。
+	directURLRefreshWindow = 1 * time.Hour
+	// directURLBatchConcurrency 是批量签发直链的并发上限，避免一次批量请求占满出口连接。
+	directURLBatchConcurrency = 6
+)
+
+// DirectFileURLs 是文件对外直连地址集合，任一项为空表示该形态不可用。
+type DirectFileURLs struct {
+	ContentURL   string `json:"contentURL,omitempty"`
+	ThumbnailURL string `json:"thumbnailURL,omitempty"`
+}
+
+type directURLCacheEntry struct {
+	url       string
+	expiresAt time.Time
+}
+
+// primaryStatter 由带直链能力的存储实现，用于确认对象在当前可签发后端确实存在。
+type primaryStatter interface {
+	StatPrimary(ctx context.Context, key string) (objectstorage.ObjectInfo, error)
+}
+
+// DirectFileURLs 返回媒体文件的直连地址；对象存储不支持签发或文件不可直连时返回空集合，
+// 调用方应回退到后端鉴权通道。
+func (s *Service) DirectFileURLs(ctx context.Context, userID uint, fileID string) DirectFileURLs {
+	normalizedFileID := strings.TrimSpace(fileID)
+	if normalizedFileID == "" || !s.directURLCapable() {
+		return DirectFileURLs{}
+	}
+	item, err := s.repo.GetActiveFileObjectByID(ctx, userID, normalizedFileID)
+	if err != nil || item == nil || !directURLFileCategory(item.FileCategory) {
+		return DirectFileURLs{}
+	}
+	store, err := s.openObjectStore(ctx)
+	if err != nil {
+		return DirectFileURLs{}
+	}
+	contentURL := s.cachedPresign(ctx, store, item.StoragePath, "content")
+	result := DirectFileURLs{ContentURL: contentURL}
+	if thumbnailSupportedFile(item) {
+		thumbnailKey := variantStorageKey(item.StoragePath, ThumbnailVariantThumb)
+		// 变体可能还没生成（预热是异步的）：先补生成再签发，
+		// 否则前端会退化成下载原图当缩略图，白白吃掉整份文件带宽。
+		if statter, ok := store.(primaryStatter); ok {
+			if _, statErr := statter.StatPrimary(ctx, thumbnailKey); statErr != nil {
+				_ = s.ensureThumbnailVariant(ctx, store, item, ThumbnailVariantThumb)
+			}
+		}
+		result.ThumbnailURL = s.cachedPresign(ctx, store, thumbnailKey, "thumb")
+	}
+	return result
+}
+
+// DirectFileURLsBatch 批量签发直链：每个文件都要先确认对象存在再预签名，
+// 串行处理会让整批请求耗时随文件数线性增长，这里限制并发并行处理。
+func (s *Service) DirectFileURLsBatch(ctx context.Context, userID uint, fileIDs []string) map[string]DirectFileURLs {
+	result := make(map[string]DirectFileURLs, len(fileIDs))
+	if len(fileIDs) == 0 {
+		return result
+	}
+	var mu sync.Mutex
+	var wait sync.WaitGroup
+	limit := make(chan struct{}, directURLBatchConcurrency)
+	for _, raw := range fileIDs {
+		fileID := strings.TrimSpace(raw)
+		if fileID == "" {
+			continue
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			limit <- struct{}{}
+			defer func() { <-limit }()
+			urls := s.DirectFileURLs(ctx, userID, fileID)
+			mu.Lock()
+			result[fileID] = urls
+			mu.Unlock()
+		}()
+	}
+	wait.Wait()
+	return result
+}
+
+// directURLCapable 判断当前部署是否具备签发直链的条件。
+// 未配置 S3 公网基地址时不签发，避免把内网地址暴露给浏览器。
+func (s *Service) directURLCapable() bool {
+	cfg := s.snapshot()
+	if !strings.EqualFold(strings.TrimSpace(cfg.StorageBackend), "s3") {
+		return false
+	}
+	return strings.TrimSpace(cfg.StorageS3PublicBaseURL) != "" || strings.TrimSpace(cfg.StorageS3Endpoint) != ""
+}
+
+func directURLFileCategory(category string) bool {
+	switch strings.ToLower(strings.TrimSpace(category)) {
+	case fileCategoryImage, fileCategoryVideo, fileCategoryAudio:
+		return true
+	default:
+		return false
+	}
+}
+
+// cachedPresign 复用同一自然日内已签发的地址，避免每次请求都产出不同的 URL 使缓存失效。
+func (s *Service) cachedPresign(ctx context.Context, store objectstorage.Store, storagePath string, purpose string) string {
+	key := purpose + ":" + strings.TrimSpace(storagePath)
+	now := time.Now()
+	s.directURLsMu.Lock()
+	if entry, ok := s.directURLs[key]; ok && now.Add(directURLRefreshWindow).Before(entry.expiresAt) {
+		s.directURLsMu.Unlock()
+		return entry.url
+	}
+	s.directURLsMu.Unlock()
+
+	expiresAt := now.UTC().Truncate(24 * time.Hour).Add(directURLExpiryHorizon)
+	// 只对确实存在于当前可签发后端的对象下发直链：切换存储前写入旧后端的文件
+	// 在对象存储里并不存在，签发出来只会让浏览器拿到 404。
+	if statter, ok := store.(primaryStatter); ok {
+		if _, statErr := statter.StatPrimary(ctx, storagePath); statErr != nil {
+			return ""
+		}
+	}
+	url, err := store.PresignGet(ctx, storagePath, expiresAt.Sub(now))
+	if err != nil || url == "" {
+		if s.logger != nil && err != nil {
+			// 直链签发失败会静默回退到后端通道，这里留痕便于定位配置问题。
+			s.logger.Warn("media_direct_url_presign_failed",
+				zap.String("storage_path", storagePath),
+				zap.Error(err),
+			)
+		}
+		return ""
+	}
+	s.directURLsMu.Lock()
+	if s.directURLs == nil {
+		s.directURLs = make(map[string]directURLCacheEntry)
+	}
+	if len(s.directURLs) > 20000 {
+		// 简单容量保护：超限即整体重置，直链可随时重新签发，不影响正确性。
+		s.directURLs = make(map[string]directURLCacheEntry)
+	}
+	s.directURLs[key] = directURLCacheEntry{url: url, expiresAt: expiresAt}
+	s.directURLsMu.Unlock()
+	return url
+}
+
 func (s *Service) initializeUploadedFile(ctx context.Context, file *domainconversation.FileObject) error {
 	if s == nil || s.hooks.InitializeUploadedFile == nil {
 		return nil
@@ -776,6 +948,10 @@ func (s *Service) errFileNotFound() error {
 
 func (s *Service) errFileInUse() error {
 	return pickError(s.errors.FileInUse, "file in use")
+}
+
+func (s *Service) errFileLocked() error {
+	return pickError(s.errors.FileLocked, "file locked")
 }
 
 func (s *Service) errStorageQuotaExceeded() error {

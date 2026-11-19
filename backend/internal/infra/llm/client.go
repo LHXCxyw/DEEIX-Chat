@@ -3,12 +3,15 @@ package llm
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptrace"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -57,6 +60,59 @@ func resolveReadTimeout(ms int) time.Duration {
 		return time.Duration(defaultReadTimeoutMS) * time.Millisecond
 	}
 	return time.Duration(ms) * time.Millisecond
+}
+
+// firstByteGuard 负责「等待上游首字节」的超时：超时后用 cancel 打断请求。
+// 关键是把这种本地超时与调用方主动取消区分开——前者是可重试的上游超时，
+// 后者必须立即停止。否则 http 返回的 context.Canceled 会被路由层判定成用户取消，
+// 从而跳过所有自动重试与故障转移。
+type firstByteGuard struct {
+	cancel   context.CancelFunc
+	timer    *time.Timer
+	timeout  time.Duration
+	timedOut atomic.Bool
+}
+
+func newFirstByteGuard(parent context.Context, timeout time.Duration) (context.Context, *firstByteGuard) {
+	ctx, cancel := context.WithCancel(parent)
+	guard := &firstByteGuard{cancel: cancel, timeout: timeout}
+	guard.timer = time.AfterFunc(timeout, func() {
+		guard.timedOut.Store(true)
+		cancel()
+	})
+	return ctx, guard
+}
+
+// stop 只停止首字节计时，可重复调用。
+// 这里绝不能取消请求上下文：上游返回响应头之后 body 仍在流式读取，
+// 一旦 cancel 会让传输层立即掐断连接，表现成「上游已 200 并持续输出、
+// 客户端却中途报 context canceled」。释放上下文由 release 负责。
+func (g *firstByteGuard) stop() {
+	if g == nil {
+		return
+	}
+	g.timer.Stop()
+}
+
+// release 停止计时并释放请求上下文；必须在响应体消费完毕或请求失败后调用。
+func (g *firstByteGuard) release() {
+	if g == nil {
+		return
+	}
+	g.timer.Stop()
+	g.cancel()
+}
+
+// wrap 把本地首字节超时造成的取消转换为 context.DeadlineExceeded，
+// 让上层按「可重试的上游超时」处理；调用方主动取消保持原样。
+func (g *firstByteGuard) wrap(err error) error {
+	if err == nil || g == nil || !g.timedOut.Load() {
+		return err
+	}
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("upstream first byte timeout after %v: %w", g.timeout, context.DeadlineExceeded)
 }
 
 func resolveStreamIdleTimeout(ms int) time.Duration {
@@ -566,7 +622,13 @@ func newRouteHTTPClient(policy security.OutboundPolicy, redirectPolicy security.
 	transport.MaxIdleConns = 100
 	transport.MaxIdleConnsPerHost = 20
 	transport.IdleConnTimeout = 90 * time.Second
-	transport.ForceAttemptHTTP2 = true
+	transport.ForceAttemptHTTP2 = !llmDisableHTTP2
+	if llmDisableHTTP2 {
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	}
 
 	client := &http.Client{
 		Timeout:   0,
@@ -777,18 +839,75 @@ func shouldFallbackToOpenAICompatibleModels(route portllm.RouteConfig) bool {
 	}
 }
 
+// disableStreamCompression 让流式（SSE）响应按未压缩传输。
+// Go 的 Transport 默认会带上 Accept-Encoding: gzip 并透明解压；部分上游或反向代理对 SSE
+// 启用了 gzip，但只在压缩缓冲区填满或连接结束时才 flush。此时上游确实在生成（服务端日志
+// 有输出、也计了费），客户端却长时间读不到任何字节，最终被空闲超时误判成断流，
+// 典型场景就是模型输出大段工具参数（例如整份文件写入）。SSE 本身体积很小，禁用压缩换稳定性。
+func disableStreamCompression(req *http.Request) {
+	if req == nil {
+		return
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+}
+
+// streamTraceEnabled 由 DEEIX_LLM_STREAM_TRACE=1 打开：只记录上游流事件的到达时间与长度，
+// 不记录正文，用于排查「上游已生成、客户端收不到」这类链路问题。默认关闭。
+var streamTraceEnabled = os.Getenv("DEEIX_LLM_STREAM_TRACE") == "1"
+
+// llmDisableHTTP2 由 DEEIX_LLM_DISABLE_HTTP2=1 打开：把模型出站请求降到 HTTP/1.1。
+// 默认保持 HTTP/2：部分网关/CDN 只接受 h2 的 ALPN，强制降到 h1 会导致握手阶段直接失败。
+// 只有在确认某个上游的长流被 h2 链路吞掉时，才用该开关做对照实验。
+var llmDisableHTTP2 = os.Getenv("DEEIX_LLM_DISABLE_HTTP2") == "1"
+
+// traceStreamChunk 打印单个上游流事件的到达时间（相对进程时钟），便于和时间线对照。
+func traceStreamChunk(endpoint string, eventName string, bytes int) {
+	if !streamTraceEnabled {
+		return
+	}
+	log.Printf("[llm-stream] at=%s endpoint=%s event=%s bytes=%d", time.Now().Format("2006-01-02T15:04:05.000"), endpoint, eventName, bytes)
+}
+
+// traceStreamEnd 记录流读取结束（正常结束或失败），用于确认是否收到 EOF。
+func traceStreamEnd(endpoint string, err error) {
+	if !streamTraceEnabled {
+		return
+	}
+	log.Printf("[llm-stream] at=%s endpoint=%s ended err=%v", time.Now().Format("2006-01-02T15:04:05.000"), endpoint, err)
+}
+
+// logStreamFailure 默认记录流式失败的关键证据（不需要打开任何开关）：
+// 错误消息里已带实际收到的字节数、首末数据时间与上游响应头，这里落一行日志便于检索对照。
+func logStreamFailure(endpoint string, err error) {
+	if err == nil {
+		return
+	}
+	log.Printf("[llm-stream] endpoint=%s failed err=%v", endpoint, err)
+}
+
 // idleTimeoutReader 包装 io.Reader，在两次 Read 之间超过 idle timeout 时返回错误。
+// 同时记录实际读到的字节数与最后一次数据时间：出现“上游已计费但客户端无输出”时，
+// 这组数字能直接区分「上游没发」与「链路没有转发」。
 type idleTimeoutReader struct {
 	reader  io.Reader
 	timeout time.Duration
 	timer   *time.Timer
+
+	startedAt   time.Time
+	firstDataAt time.Time
+	lastDataAt  time.Time
+	totalBytes  int64
+	reads       int
 }
 
 func newIdleTimeoutReader(reader io.Reader, timeout time.Duration) *idleTimeoutReader {
+	now := time.Now()
 	return &idleTimeoutReader{
-		reader:  reader,
-		timeout: timeout,
-		timer:   time.NewTimer(timeout),
+		reader:     reader,
+		timeout:    timeout,
+		timer:      time.NewTimer(timeout),
+		startedAt:  now,
+		lastDataAt: now,
 	}
 }
 
@@ -807,10 +926,55 @@ func (r *idleTimeoutReader) Read(p []byte) (int, error) {
 	r.timer.Reset(r.timeout)
 	select {
 	case res := <-ch:
+		r.reads++
+		if res.n > 0 {
+			now := time.Now()
+			if r.firstDataAt.IsZero() {
+				r.firstDataAt = now
+			}
+			r.totalBytes += int64(res.n)
+			r.lastDataAt = now
+		}
 		return res.n, res.err
 	case <-r.timer.C:
-		return 0, fmt.Errorf("stream idle timeout: no data received for %v", r.timeout)
+		firstData := time.Duration(-1)
+		if !r.firstDataAt.IsZero() {
+			firstData = r.firstDataAt.Sub(r.startedAt).Round(time.Millisecond)
+		}
+		return 0, fmt.Errorf(
+			"stream idle timeout: no data received for %v (received %d bytes in %d reads, first data %v, last data +%v since stream start)",
+			r.timeout,
+			r.totalBytes,
+			r.reads,
+			firstData,
+			r.lastDataAt.Sub(r.startedAt).Round(time.Millisecond),
+		)
 	}
+}
+
+// appendStreamDiagnostics 在流式空闲超时错误上补充上游响应头。
+// 用于区分三种情况：上游根本没发、代理缓冲未转发（Content-Encoding / Transfer-Encoding 异常）、
+// 或上游声明了长度却提前结束（Content-Length 与实际收到字节数不符）。
+func appendStreamDiagnostics(err error, resp *http.Response) error {
+	if err == nil || resp == nil || !strings.Contains(err.Error(), "stream idle timeout") {
+		return err
+	}
+	parts := make([]string, 0, 8)
+	for _, key := range []string{"Content-Type", "Content-Encoding", "Transfer-Encoding", "Content-Length", "Connection", "Server", "Via", "CF-Ray", "X-Request-Id"} {
+		if value := strings.TrimSpace(resp.Header.Get(key)); value != "" {
+			parts = append(parts, strings.ToLower(key)+"="+value)
+		}
+	}
+	if resp.ContentLength >= 0 {
+		parts = append(parts, fmt.Sprintf("declared_content_length=%d", resp.ContentLength))
+	}
+	if proto := strings.TrimSpace(resp.Proto); proto != "" {
+		parts = append(parts, "protocol="+proto)
+	}
+	if len(parts) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w; upstream response: %s", err, strings.Join(parts, "; "))
 }
 
 func decodeToolSchema(raw json.RawMessage) map[string]any {

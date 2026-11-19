@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	portllm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 )
@@ -107,18 +106,13 @@ func (c *Client) generateStreamOpenAICompatible(
 	}
 
 	// 用父 ctx 发起请求，不绑定超时 context，避免 cancel 关闭底层连接。
-	// 首字节超时通过独立 timer + 取消专用 context 实现。
-	firstByteCtx, firstByteCancel := context.WithCancel(ctx)
-	defer firstByteCancel()
-
-	readTimeout := resolveReadTimeout(route.ReadTimeoutMS)
-	firstByteTimer := time.AfterFunc(readTimeout, func() {
-		firstByteCancel()
-	})
+	// 首字节超时通过 firstByteGuard 实现，并把超时映射成可重试的 DeadlineExceeded。
+	firstByteCtx, firstByteGuard := newFirstByteGuard(ctx, resolveReadTimeout(route.ReadTimeoutMS))
+	defer firstByteGuard.release()
 
 	req, err := http.NewRequestWithContext(firstByteCtx, http.MethodPost, requestURL, bytes.NewReader(payload))
 	if err != nil {
-		firstByteTimer.Stop()
+		firstByteGuard.stop()
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -128,11 +122,13 @@ func (c *Client) generateStreamOpenAICompatible(
 	}
 	setOpenRouterAttributionHeaders(req, route)
 	setAdditionalHeadersForInput(req, route.HeadersJSON, &input)
+	// 放在自定义请求头之后：流式响应必须不压缩，避免上游 gzip 缓冲导致长时间无数据
+	disableStreamCompression(req)
 
 	resp, err := c.doRouteGenerationRequest(route, req)
-	firstByteTimer.Stop()
+	firstByteGuard.stop()
 	if err != nil {
-		return nil, err
+		return nil, firstByteGuard.wrap(err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
@@ -157,8 +153,12 @@ func (c *Client) generateStreamOpenAICompatible(
 	idleReader := newIdleTimeoutReader(resp.Body, idleTimeout)
 	streamBody := newUpstreamBodyRecorder(idleReader)
 	if err = consumeOpenAIGenerateStream(endpoint, route.Protocol, streamBody, result, onEvent, deepSeekTextEncodedToolCallsEnabled(route)); err != nil {
+		err = appendStreamDiagnostics(err, resp)
+		logStreamFailure(normalizeEndpoint(endpoint), err)
+		traceStreamEnd(normalizeEndpoint(endpoint), err)
 		return nil, portllm.MarkRequestAccepted(attachStreamUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, streamErrorBody(streamBody, err))))
 	}
+	traceStreamEnd(normalizeEndpoint(endpoint), nil)
 	return result, nil
 }
 
@@ -519,6 +519,7 @@ func consumeOpenAIGenerateStream(
 		payloadText := strings.Join(dataLines, "\n")
 		eventName = ""
 		dataLines = dataLines[:0]
+		traceStreamChunk(normalizeEndpoint(endpoint), currentEvent, len(payloadText))
 		if strings.TrimSpace(payloadText) == "" {
 			return nil
 		}

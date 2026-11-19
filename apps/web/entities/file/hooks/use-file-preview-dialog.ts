@@ -7,6 +7,21 @@ import { useLocalizedErrorMessage } from "@/i18n/use-localized-error";
 import { fetchFileContent, type FileContentResult } from "@/shared/api/file";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 import { isReadableTextContent, resolveFilePreviewKind } from "@/entities/file/lib/file-display";
+import { requestDirectURLs } from "@/shared/lib/file-direct-url";
+
+// 媒体文件可直接由对象直链渲染；文档仍需要字节做文本解析。
+async function resolveMediaDirectURL(file: PreviewDialogFile): Promise<string> {
+  const mimeType = file.mimeType.toLowerCase();
+  if (!mimeType.startsWith("image/") && !mimeType.startsWith("video/") && !mimeType.startsWith("audio/")) {
+    return "";
+  }
+  try {
+    const urls = await requestDirectURLs(file.fileID);
+    return urls.contentURL ?? "";
+  } catch {
+    return "";
+  }
+}
 
 export type PreviewDialogFile = {
   fileID: string;
@@ -60,6 +75,23 @@ export function useFilePreviewDialog(file: PreviewDialogFile | null, loadContent
 
     void (async () => {
       try {
+        // 媒体预览不需要字节：优先使用对象直链，避免把整份文件再经后端传输一遍。
+        if (!loadContent) {
+          const directURL = await resolveMediaDirectURL(file);
+          if (directURL) {
+            if (cancelled || controller.signal.aborted) {
+              return;
+            }
+            setState({
+              status: "ready",
+              kind: resolveFilePreviewKind(file, file.mimeType),
+              objectURL: directURL,
+              textContent: null,
+              contentType: file.mimeType,
+            });
+            return;
+          }
+        }
         const result = loadContent
           ? await loadContent(file, controller.signal)
           : await (async () => {
@@ -107,16 +139,35 @@ export function useFilePreviewDialog(file: PreviewDialogFile | null, loadContent
     };
   }, [file, loadContent, resolveErrorMessage, revoke, t]);
 
-  const download = React.useCallback(() => {
+  const download = React.useCallback(async () => {
     if (state.status !== "ready" || !file) {
       return;
     }
+    let href = state.objectURL;
+    let revokeAfter = false;
+    if (!href.startsWith("blob:")) {
+      // 直链是跨域地址，download 属性会被忽略；下载时再经鉴权接口取一次字节。
+      try {
+        const token = await resolveAccessToken();
+        if (!token) {
+          return;
+        }
+        const result = await fetchFileContent(token, file.fileID);
+        href = URL.createObjectURL(result.blob);
+        revokeAfter = true;
+      } catch {
+        return;
+      }
+    }
     const anchor = document.createElement("a");
-    anchor.href = state.objectURL;
+    anchor.href = href;
     anchor.download = file.fileName;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
+    if (revokeAfter) {
+      URL.revokeObjectURL(href);
+    }
   }, [file, state]);
 
   return { state, download };

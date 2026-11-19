@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronLeft, DatabaseZap, Download, ExternalLink, LoaderCircle, Trash2 } from "lucide-react";
+import { ChevronLeft, DatabaseZap, Download, ExternalLink, LoaderCircle, Lock, LockOpen, Trash2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import * as React from "react";
 import { AnimatedText } from "@/components/ui/animated-text";
@@ -32,6 +32,7 @@ type ContentHeaderProps = {
   onDownload: () => void;
   onDeleteRequest: (file: FileObjectDTO) => void;
   onToggleRagOptOut: (fileID: string, current: boolean) => Promise<void>;
+  onToggleFileLock: (fileID: string, current: boolean) => Promise<void>;
   onVectorize: (fileID: string) => Promise<void>;
 };
 
@@ -90,6 +91,7 @@ export function ContentHeader({
   onDownload,
   onDeleteRequest,
   onToggleRagOptOut,
+  onToggleFileLock,
   onVectorize,
 }: ContentHeaderProps) {
   const tCommon = useTranslations("common.actions");
@@ -210,9 +212,17 @@ export function ContentHeader({
           <Download className="size-3.5" strokeWidth={1.6} />
         </HeaderActionButton>
         <HeaderActionButton
-          label={t("actions.delete")}
+          label={file.locked ? t("lock.unlock") : t("lock.lock")}
+          onClick={() => void onToggleFileLock(file.fileID, file.locked)}
+        >
+          {file.locked
+            ? <Lock className="size-3.5 text-primary" strokeWidth={1.6} />
+            : <LockOpen className="size-3.5" strokeWidth={1.6} />}
+        </HeaderActionButton>
+        <HeaderActionButton
+          label={file.locked ? t("lock.lockedHint") : t("actions.delete")}
           onClick={() => onDeleteRequest(file)}
-          disabled={deleting}
+          disabled={deleting || file.locked}
         >
           {deleting ? <LoaderCircle className="size-3.5 animate-spin" strokeWidth={1.6} /> : <Trash2 className="size-3.5" strokeWidth={1.6} />}
         </HeaderActionButton>

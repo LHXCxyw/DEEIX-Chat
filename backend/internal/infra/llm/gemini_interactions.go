@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	portllm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 )
@@ -99,22 +98,20 @@ func (c *Client) generateGeminiInteractionStream(
 		return nil, err
 	}
 
-	firstByteCtx, firstByteCancel := context.WithCancel(ctx)
-	defer firstByteCancel()
-
-	firstByteTimer := time.AfterFunc(resolveReadTimeout(route.ReadTimeoutMS), firstByteCancel)
-	defer firstByteTimer.Stop()
+	firstByteCtx, firstByteGuard := newFirstByteGuard(ctx, resolveReadTimeout(route.ReadTimeoutMS))
+	defer firstByteGuard.release()
 
 	req, err := c.newGeminiRequest(firstByteCtx, http.MethodPost, requestURL, bytes.NewReader(payload), route, &input)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
+	disableStreamCompression(req)
 
 	resp, err := c.doRouteGenerationRequest(route, req)
-	firstByteTimer.Stop()
+	firstByteGuard.stop()
 	if err != nil {
-		return nil, err
+		return nil, firstByteGuard.wrap(err)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
@@ -129,6 +126,8 @@ func (c *Client) generateGeminiInteractionStream(
 	idleReader := newIdleTimeoutReader(resp.Body, resolveStreamIdleTimeout(route.StreamIdleTimeoutMS))
 	streamBody := newUpstreamBodyRecorder(idleReader)
 	if err = consumeGeminiInteractionStream(streamBody, result, onEvent); err != nil {
+		err = appendStreamDiagnostics(err, resp)
+		logStreamFailure("gemini_interactions", err)
 		return nil, portllm.MarkRequestAccepted(attachStreamUpstreamDebug(err, upstreamDebugSnapshot(req, payload, resp, streamErrorBody(streamBody, err))))
 	}
 	for index := range result.GeneratedImages {

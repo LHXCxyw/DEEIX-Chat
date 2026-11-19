@@ -53,6 +53,8 @@ var (
 	ErrInvalidProjectFileVersion = apperr.New("project.invalid_expected_version", "expected_version must be a non-negative integer")
 	// ErrFileInUse 文件正在被头像、知识库等资源使用。
 	ErrFileInUse = apperr.NewMasked("file.in_use", "file is in use", "file in use")
+	// ErrFileLocked 文件已被锁定，禁止删除。
+	ErrFileLocked = apperr.NewMasked("file.locked", "file is locked; unlock it before deleting", "file locked")
 	// ErrStorageQuotaExceeded 用户存储配额超限（文件库总容量），与模型/渠道额度无关。
 	// 仓储层仍返回 repository.ErrStorageQuotaExceeded，由应用边界转换为此带契约的哨兵。
 	ErrStorageQuotaExceeded = apperr.NewMasked(MessageErrorCodeQuotaExceeded, "storage quota exceeded", "user storage quota exceeded")
@@ -145,6 +147,8 @@ var (
 	ErrMediaArtifactPending = apperr.New("media.artifact_pending", "generated media artifact is pending retry")
 	// ErrUpstreamEmptyResponse 上游返回空响应。
 	ErrUpstreamEmptyResponse = apperr.NewMasked(MessageErrorCodeUpstreamEmptyResponse, "model returned empty response", "upstream returned empty response")
+	// ErrUpstreamReasoningOnly 上游只返回了思考内容、没有正文（常见于推理模型的输出预算被思考耗尽）。
+	ErrUpstreamReasoningOnly = apperr.NewMasked(MessageErrorCodeUpstreamReasoningOnly, "model returned reasoning without answer", "upstream returned reasoning only")
 	// ErrToolRunFinalAnswerMissing 工具循环结束后上游仍未产出最终回答。
 	ErrToolRunFinalAnswerMissing = apperr.New(MessageErrorCodeToolRunFinalAnswerMissing, "tool run ended without a final answer")
 	// ErrMessageGenerationCanceled 用户主动停止生成。

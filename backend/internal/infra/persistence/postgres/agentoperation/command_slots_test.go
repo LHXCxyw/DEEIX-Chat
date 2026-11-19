@@ -59,14 +59,20 @@ func TestCommandSlotBindingAndRecoveryCAS(t *testing.T) {
 	if item.Identity != id {
 		t.Fatalf("身份未持久化 %+v", item)
 	}
-	for _, mutate := range []func(*admission.CommandSlotSnapshot){func(s *admission.CommandSlotSnapshot) { s.Token = "other" }, func(s *admission.CommandSlotSnapshot) { s.OperationRevision++ }, func(s *admission.CommandSlotSnapshot) { s.Identity.ID = strings.Repeat("c", 64) }, func(s *admission.CommandSlotSnapshot) { s.OperationStatus = "running" }} {
+	for _, mutate := range []func(*admission.CommandSlotSnapshot){func(s *admission.CommandSlotSnapshot) { s.Token = "other" }, func(s *admission.CommandSlotSnapshot) { s.OperationRevision++ }, func(s *admission.CommandSlotSnapshot) { s.Identity.ID = strings.Repeat("c", 64) }, func(s *admission.CommandSlotSnapshot) { s.OperationStatus = "pending" }} {
 		changed := item
 		mutate(&changed)
 		if err := repo.ReleaseRecoveredCommandSlot(ctx, changed); !errors.Is(err, repository.ErrConflict) {
 			t.Fatalf("CAS未拒绝 %v", err)
 		}
 	}
-	if err := repo.ReleaseRecoveredCommandSlot(ctx, item); err != nil {
+	// 进程中断会把操作留在 running：租约都已过期时同样允许回收。
+	if err := db.Model(&models.AgentOperation{}).Where("operation_id = ?", "op").Update("status", "running").Error; err != nil {
+		t.Fatal(err)
+	}
+	interrupted := item
+	interrupted.OperationStatus = "running"
+	if err := repo.ReleaseRecoveredCommandSlot(ctx, interrupted); err != nil {
 		t.Fatal(err)
 	}
 	var slot models.AgentCommandSlot

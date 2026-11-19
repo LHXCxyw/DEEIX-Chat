@@ -400,6 +400,7 @@ func UploadErrorSet() appupload.ErrorSet {
 		InvalidFileName:      ErrInvalidFileName,
 		FileNotFound:         ErrFileNotFound,
 		FileInUse:            ErrFileInUse,
+		FileLocked:           ErrFileLocked,
 		StorageQuotaExceeded: ErrStorageQuotaExceeded,
 		FileTooLarge:         ErrFileTooLarge,
 		MIMEBlocked:          ErrMIMEBlocked,

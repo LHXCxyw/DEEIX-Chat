@@ -15,6 +15,7 @@ import {
 } from "@/features/canvas/components/canvas-chat-composer";
 import { CanvasImageEditor } from "@/features/canvas/components/canvas-image-editor";
 import type { InlineEditPayload } from "@/features/canvas/components/canvas-inline-asset-editor";
+import { CanvasGenerationMetaDialog } from "@/features/canvas/components/canvas-generation-meta-dialog";
 import { CanvasImageLightbox } from "@/features/canvas/components/canvas-image-lightbox";
 import { CanvasMediaLightbox, type CanvasMediaPreview } from "@/features/canvas/components/canvas-media-lightbox";
 import { CanvasMinimap } from "@/features/canvas/components/canvas-minimap";
@@ -33,6 +34,7 @@ import { gatherGraphGenerateInputs } from "@/features/canvas/model/canvas-graph"
 import type { CanvasAssetEntry } from "@/features/canvas/model/canvas-assets";
 import type { CanvasPromptAssetKind } from "@/features/canvas/model/canvas-prompt";
 import { clampViewportScale, parseCanvasState } from "@/features/canvas/model/canvas-persist";
+import { FRAME_HEADER_HEIGHT, FRAME_REFIT_MIN_SIZE, frameClearanceOffset } from "@/features/canvas/model/canvas-interactions";
 import {
   CANVAS_MAX_SCALE,
   CANVAS_MIN_SCALE,
@@ -41,8 +43,9 @@ import {
   DEFAULT_TIMELINE_TRACKS,
   type GraphNode,
   type GraphNodeKind,
-  type GenerateGraphNode,
   graphNodeSize,
+  type CanvasGenerationMeta,
+  type GenerateGraphNode,
   type ImageGraphNode,
   type MediaGraphNode,
   type OutputGraphNode,
@@ -103,10 +106,35 @@ function audioBufferToWav(buffer: AudioBuffer): Blob {
   return new Blob([view.buffer], { type: "audio/wav" });
 }
 
+// 图片素材节点复用图像灯箱的展示结构（灯箱只依赖产物字段）
+function imageNodeAsOutput(node: ImageGraphNode): OutputGraphNode | null {
+  if (!node.reference || !node.previewURL) {
+    return null;
+  }
+  return {
+    id: node.id,
+    kind: "output",
+    x: node.x,
+    y: node.y,
+    createdAt: node.createdAt,
+    mediaType: "image",
+    status: "done",
+    fileID: node.reference.fileID,
+    fileName: node.reference.fileName,
+    mimeType: node.reference.mimeType,
+    sizeBytes: node.reference.sizeBytes,
+    objectURL: node.previewURL,
+    prompt: node.generation?.prompt,
+  };
+}
+
 export function CanvasWorkspace() {
   const t = useTranslations("canvas");
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const [previewNode, setPreviewNode] = React.useState<OutputGraphNode | null>(null);
+  // 生成结果脱线而来的图片素材：放大预览与生成参数面板
+  const [previewImageNodeID, setPreviewImageNodeID] = React.useState<string | null>(null);
+  const [metadataNode, setMetadataNode] = React.useState<ImageGraphNode | null>(null);
   const [editingNode, setEditingNode] = React.useState<OutputGraphNode | ImageGraphNode | null>(null);
   // 资产操作行进入编辑器时的初始模式（重绘 / 裁剪 / 扩图）
   const [editingInitialMode, setEditingInitialMode] = React.useState<"inpaint" | "crop" | "outpaint">("inpaint");
@@ -154,6 +182,57 @@ export function CanvasWorkspace() {
 
   const canvas = useCanvasStore({ getSpawnPoint });
   canvasViewportRef.current = canvas.viewport;
+
+  // 预览节点从画布状态派生：预览图异步加载完成后灯箱自动出现
+  const previewImageNode = React.useMemo(
+    () => (previewImageNodeID
+      ? canvas.nodes.find((node): node is ImageGraphNode => node.id === previewImageNodeID && node.kind === "image") ?? null
+      : null),
+    [canvas.nodes, previewImageNodeID],
+  );
+  const previewImageOpen = previewImageNodeID !== null;
+
+  // 元数据补齐：旧素材缺少快照字段时，从仍存在的来源生成节点读取当前配置
+  const metadataMeta = React.useMemo<CanvasGenerationMeta | null>(() => {
+    if (!metadataNode) {
+      return null;
+    }
+    const meta = metadataNode.generation;
+    const source = meta?.sourceGenerateID
+      ? canvas.nodes.find((node): node is GenerateGraphNode => node.id === meta.sourceGenerateID && node.kind === "generate")
+      : null;
+    if (!source) {
+      return meta ?? null;
+    }
+    const hasOptions = Boolean(meta?.options && Object.keys(meta.options).length > 0);
+    return {
+      ...(meta ?? {}),
+      prompt: meta?.prompt ?? source.prompt,
+      model: meta?.model ?? source.model,
+      modelScope: meta?.modelScope ?? source.modelScope,
+      userModelID: meta?.userModelID ?? source.userModelID,
+      options: hasOptions ? meta?.options : source.options,
+      resultCount: meta?.resultCount ?? source.resultCount,
+      mediaType: meta?.mediaType ?? source.mediaType,
+      operation: meta?.operation ?? source.operation,
+      sourceGenerateID: meta?.sourceGenerateID ?? source.id,
+    };
+  }, [canvas.nodes, metadataNode]);
+
+  // 预览图加载失败或节点被删除时退出预览态，避免画布一直处于锁定状态
+  React.useEffect(() => {
+    if (!previewImageNodeID) {
+      return;
+    }
+    if (!previewImageNode) {
+      setPreviewImageNodeID(null);
+      return;
+    }
+    if (previewImageNode.previewFailed && !previewImageNode.previewURL) {
+      setPreviewImageNodeID(null);
+      toast.error(t("nodeImageLoadFailed"));
+    }
+  }, [previewImageNode, previewImageNodeID, t]);
 
   // 容器尺寸用于小地图视口框与适配视图
   React.useEffect(() => {
@@ -253,6 +332,35 @@ export function CanvasWorkspace() {
     },
     [t],
   );
+
+  // 生成脱线素材的悬停操作：放大预览与下载复用产物链路
+  const handlePreviewReferenceNode = React.useCallback((node: ImageGraphNode) => {
+    if (!node.previewURL) {
+      // 预览图按需拉取，加载完成后由下方派生节点自动点亮灯箱
+      canvas.ensureNodeImagePreview(node.id);
+    }
+    setPreviewImageNodeID(node.id);
+  }, [canvas]);
+
+  const handleDownloadReferenceNode = React.useCallback((node: ImageGraphNode) => {
+    const reference = node.reference;
+    if (!reference?.fileID) {
+      return;
+    }
+    void handleDownloadNode({
+      id: node.id,
+      kind: "output",
+      x: node.x,
+      y: node.y,
+      createdAt: node.createdAt,
+      mediaType: "image",
+      status: "done",
+      fileID: reference.fileID,
+      fileName: reference.fileName,
+      mimeType: reference.mimeType,
+      sizeBytes: reference.sizeBytes,
+    });
+  }, [handleDownloadNode]);
 
   // 输出节点 -> 参考图节点：新建携带该图的参考图节点（携带已缓存的 blob 预览），并自动连线回来源生成节点
   const handleUseAsReference = React.useCallback(
@@ -579,7 +687,7 @@ export function CanvasWorkspace() {
       target instanceof HTMLElement &&
       (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (previewNode || isEditable(event.target)) {
+      if (previewNode || previewImageOpen || isEditable(event.target)) {
         return;
       }
       const command = event.metaKey || event.ctrlKey;
@@ -617,11 +725,11 @@ export function CanvasWorkspace() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [canvas, previewNode]);
+  }, [canvas, previewImageOpen, previewNode]);
 
   React.useEffect(() => {
     const handlePaste = (event: ClipboardEvent) => {
-      if (previewNode || event.defaultPrevented) {
+      if (previewNode || previewImageOpen || event.defaultPrevented) {
         return;
       }
       const target = event.target;
@@ -639,7 +747,7 @@ export function CanvasWorkspace() {
     };
     window.addEventListener("paste", handlePaste);
     return () => window.removeEventListener("paste", handlePaste);
-  }, [attachImageFile, previewNode]);
+  }, [attachImageFile, previewImageOpen, previewNode]);
 
   const handleAddNode = React.useCallback(
     (kind: GraphNodeKind, mediaType?: CanvasNodeMediaHint) => {
@@ -753,8 +861,9 @@ export function CanvasWorkspace() {
     const top = frame.y + 88;
     const positions: { nodeID: string; x: number; y: number }[] = [];
     const gapColumns = (count: number): number => {
-      // 1~3 个一行排开；更多时按两行均分，多出来的一个并入第一行（9 个 -> 5+4）
-      return count <= 3 ? count : Math.ceil(count / 2);
+      // 1~3 个一行排开；更多时按最接近正方形的网格分行
+      // 例如 17 个按 4 列排成 4 行余 1（4+4+4+4+1），而不是 8+8+1
+      return count <= 3 ? count : Math.round(Math.sqrt(count));
     };
     const layoutZone = (zone: "material" | "generated", originX: number) => {
       let cursorY = top;
@@ -783,13 +892,9 @@ export function CanvasWorkspace() {
     const materialGroups = groupsByZone("material").length;
     layoutZone("generated", frame.x + 48 + (materialGroups > 0 ? leftWidth + zoneGap : 0));
 
-    canvas.beginNodeMove();
-    canvas.moveNodes(positions);
-    canvas.endNodeMove();
-
-    // 排版后自动扩展 Frame，保证所有节点都被组包裹
+    // 排版后按整理结果重新计算 Frame 边界：只包围内容，不再继承旧的扩张边界
     const padding = 48;
-    const bounds = positions.reduce((box, item) => {
+    const content = positions.reduce((box, item) => {
       const node = members.find((entry) => entry.id === item.nodeID);
       const size = node ? graphNodeSize(node) : { width: 0, height: 0 };
       return {
@@ -798,17 +903,25 @@ export function CanvasWorkspace() {
         right: Math.max(box.right, item.x + size.width),
         bottom: Math.max(box.bottom, item.y + size.height),
       };
-    }, { left: frame.x + frame.width, top: frame.y + frame.height, right: frame.x, bottom: frame.y });
-    const nextX = Math.min(frame.x, bounds.left - padding);
-    const nextY = Math.min(frame.y, bounds.top - padding);
-    const nextRight = Math.max(frame.x + frame.width, bounds.right + padding);
-    const nextBottom = Math.max(frame.y + frame.height, bounds.bottom + padding);
-    canvas.updateDecoration(frameID, {
-      x: nextX,
-      y: nextY,
-      width: nextRight - nextX,
-      height: nextBottom - nextY,
-    });
+    }, { left: Number.POSITIVE_INFINITY, top: Number.POSITIVE_INFINITY, right: Number.NEGATIVE_INFINITY, bottom: Number.NEGATIVE_INFINITY });
+    // 顶部额外预留表头高度，避免整理后的首行节点压住组表头
+    const desired = {
+      x: content.left - padding,
+      y: content.top - padding - FRAME_HEADER_HEIGHT,
+      width: Math.max(FRAME_REFIT_MIN_SIZE.width, content.right - content.left + padding * 2),
+      height: Math.max(FRAME_REFIT_MIN_SIZE.height, content.bottom - content.top + padding * 2 + FRAME_HEADER_HEIGHT),
+    };
+    // 与其他组保持间距：整组（含节点与边框）按最小位移一起推离，避免组边框重叠
+    const { dx, dy } = frameClearanceOffset(
+      desired,
+      canvas.decorations.filter((item) => item.kind === "frame" && item.id !== frameID),
+    );
+    // 位置与边界一次提交，成员归属显式保留，避免排版中被相邻组按中心点吸走
+    canvas.arrangeFrameMembers(
+      frameID,
+      positions.map((item) => ({ ...item, x: item.x + dx, y: item.y + dy })),
+      { ...desired, x: desired.x + dx, y: desired.y + dy },
+    );
     toast.success(t("frameAutoLayout"));
   }, [canvas, t]);
 
@@ -1315,7 +1428,7 @@ export function CanvasWorkspace() {
         selectedEdgeIDs={canvas.selectedEdgeIDs}
         imageModels={mediaModels}
         showInspector={!compact}
-        interactionLocked={previewNode !== null || editingNode !== null}
+        interactionLocked={previewNode !== null || previewImageOpen || editingNode !== null}
         containerSize={containerSize}
         onSelectedNodeIDsChange={canvas.setSelectedNodeIDs}
         onSelectedDecorationIDsChange={canvas.setSelectedDecorationIDs}
@@ -1367,6 +1480,9 @@ export function CanvasWorkspace() {
         onAddDecoration={addStructure}
         onArrangeFrame={handleArrangeFrame}
         onDownloadNode={(node) => void handleDownloadNode(node)}
+        onPreviewReferenceNode={handlePreviewReferenceNode}
+        onDownloadReferenceNode={handleDownloadReferenceNode}
+        onShowNodeMetadata={setMetadataNode}
         onEditNode={(node) => {
           setEditingInitialMode("inpaint");
           setEditingNode(node);
@@ -1549,6 +1665,33 @@ export function CanvasWorkspace() {
           setEditingNode(node);
         }}
         onDownload={(node) => void handleDownloadNode(node)}
+      />
+      {/* 生成结果脱线素材的放大预览 */}
+      <CanvasImageLightbox
+        node={previewImageNode ? imageNodeAsOutput(previewImageNode) : null}
+        onClose={() => setPreviewImageNodeID(null)}
+        onUseAsReference={(node) => {
+          handleUseAsReference(node);
+          setPreviewImageNodeID(null);
+        }}
+        onEdit={() => {
+          const node = previewImageNode;
+          setPreviewImageNodeID(null);
+          if (node) {
+            void handleEditReferenceNode(node, "inpaint");
+          }
+        }}
+        onDownload={() => {
+          if (previewImageNode) {
+            handleDownloadReferenceNode(previewImageNode);
+          }
+        }}
+      />
+      {/* 生成结果脱线素材的生成参数 */}
+      <CanvasGenerationMetaDialog
+        meta={metadataMeta}
+        open={metadataNode !== null}
+        onOpenChange={(open) => !open && setMetadataNode(null)}
       />
       {/* 资产列表视频/音频预览 */}
       <CanvasMediaLightbox media={previewMedia} onClose={closeMediaPreview} />

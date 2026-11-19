@@ -21,7 +21,7 @@ func TestDeleteSkillCleansConversationProjectAssociations(t *testing.T) {
 	t.Cleanup(func() {
 		_ = sqlDB.Close()
 	})
-	if err = db.AutoMigrate(&models.Skill{}, &models.ConversationProjectSkill{}); err != nil {
+	if err = db.AutoMigrate(&models.Skill{}, &models.SkillFile{}, &models.ConversationProjectSkill{}); err != nil {
 		t.Fatalf("migrate sqlite: %v", err)
 	}
 

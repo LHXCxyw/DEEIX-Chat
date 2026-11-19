@@ -323,6 +323,10 @@ func applyChatStreamEvent(
 	if responseID := strings.TrimSpace(getString(parsed["id"])); responseID != "" {
 		result.ResponseID = responseID
 	}
+	// finish_reason 是判断「只输出思考、正文为空」的关键：length 表示输出预算被耗尽。
+	if finishReason := strings.TrimSpace(getString(firstMapItem(asSlice(parsed["choices"]))["finish_reason"])); finishReason != "" {
+		result.FinishReason = finishReason
+	}
 
 	delta := extractChatStreamDelta(parsed)
 	if delta != "" {
@@ -412,6 +416,9 @@ func parseChatCompletionsOutput(adapter string, parsed map[string]any, result *p
 	message := asMap(choice["message"])
 	result.Text = extractChatVisibleContentText(message["content"])
 	result.Reasoning = parseChatReasoningOutput(message)
+	if finishReason := strings.TrimSpace(getString(choice["finish_reason"])); finishReason != "" {
+		result.FinishReason = finishReason
+	}
 
 	result.Usage = parseOpenAICompatibleUsageForAdapter(adapter, parsed)
 

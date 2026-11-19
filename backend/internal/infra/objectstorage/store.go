@@ -15,8 +15,9 @@ const (
 
 // 数据契约定义在 ports/objectstorage，此处保留同名引用供实现使用。
 var (
-	ErrInvalidKey = portobjectstorage.ErrInvalidKey
-	ErrNotFound   = portobjectstorage.ErrNotFound
+	ErrInvalidKey         = portobjectstorage.ErrInvalidKey
+	ErrNotFound           = portobjectstorage.ErrNotFound
+	ErrPresignUnsupported = portobjectstorage.ErrPresignUnsupported
 )
 
 type (
@@ -28,6 +29,7 @@ type (
 // S3Config 定义在 s3.go 之外，以便在 -tags nos3 构建中仍然存在。
 type S3Config struct {
 	Endpoint        string
+	PublicBaseURL   string
 	Region          string
 	Bucket          string
 	Prefix          string
@@ -41,6 +43,7 @@ func New(ctx context.Context, cfg config.Config) (Store, error) {
 	case BackendS3:
 		return newS3(ctx, S3Config{
 			Endpoint:        cfg.StorageS3Endpoint,
+			PublicBaseURL:   cfg.StorageS3PublicBaseURL,
 			Region:          cfg.StorageS3Region,
 			Bucket:          cfg.StorageS3Bucket,
 			Prefix:          cfg.StorageS3Prefix,

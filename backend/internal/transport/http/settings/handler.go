@@ -14,6 +14,7 @@ import (
 	appruntime "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/runtime"
 	appsettings "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/application/settings"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/infra/config"
+	portobjectstorage "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/objectstorage"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/nativetool"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/shared/response"
 	"github.com/DEEIX-AI/DEEIX-Chat/backend/internal/transport/http/middleware"
@@ -35,6 +36,11 @@ type userLabelResolver interface {
 	ResolveUserLabels(ctx context.Context, userIDs []uint) map[uint]appadmin.UserLabel
 }
 
+// objectStorageProvider 提供当前生效配置对应的对象存储实例，供连接自检使用。
+type objectStorageProvider interface {
+	Open(ctx context.Context) (portobjectstorage.Store, error)
+}
+
 // Handler 封装 settings HTTP 处理。
 type Handler struct {
 	service         *appsettings.Service
@@ -45,6 +51,7 @@ type Handler struct {
 	fileEmbedder    adminFileEmbeddingSubmitter
 	userLabels      userLabelResolver
 	nativeTools     nativeToolCatalogProvider
+	objectStorage   objectStorageProvider
 }
 
 // NewHandler 创建处理器。
@@ -60,6 +67,11 @@ func NewHandler(service *appsettings.Service, runtimeSettings *appsettings.Runti
 // SetEmbeddingService 注入 Embedding 服务（可选），用于在模型配置变更时自动标记向量失效。
 func (h *Handler) SetEmbeddingService(svc *appembedding.Service) {
 	h.embeddingSvc = svc
+}
+
+// SetObjectStorageProvider 注入对象存储 provider，用于管理后台的存储连接自检。
+func (h *Handler) SetObjectStorageProvider(provider objectStorageProvider) {
+	h.objectStorage = provider
 }
 
 // SetAdminFileEmbeddingSubmitter 注入管理员重试向量化任务使用的可恢复队列。
