@@ -104,6 +104,7 @@ import { ApiError, ApiNetworkError } from "@/shared/api/http-client";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
 import { resolveLocalizedErrorMessageWithoutReference } from "@/i18n/resolve-error-message";
 import { isFiniteNumber, isRecord, parseJSON, readString } from "@/shared/lib/type-guards";
+import { requestDirectURLs } from "@/shared/lib/file-direct-url";
 
 // 画布任务会话是一次性会话：运行刚结束时后端可能仍视其 Run 为活跃而拒绝删除
 // （conversation.deletion_pending），因此按退避重试，避免"创作画布"在会话列表里堆积。
@@ -612,6 +613,21 @@ function setGeneratingDelta(delta: number): void {
   }));
 }
 
+// 画布资产展示地址：优先使用对象存储直链，由浏览器直接向 S3 拉取；
+// 后端未配置签发或签发失败时才回退到鉴权内容接口，并把响应转成 blob 地址。
+async function resolveCanvasAssetSource(fileID: string): Promise<string> {
+  const direct = await requestDirectURLs(fileID);
+  if (direct.contentURL) {
+    return direct.contentURL;
+  }
+  const token = await resolveAccessToken();
+  if (!token) {
+    throw new Error("canvas asset requires login");
+  }
+  const result = await fetchFileContent(token, fileID);
+  return URL.createObjectURL(result.blob);
+}
+
 async function loadOutputImage(nodeID: string, fileID: string): Promise<void> {
   const cached = objectURLCache.get(fileID);
   if (cached) {
@@ -619,19 +635,13 @@ async function loadOutputImage(nodeID: string, fileID: string): Promise<void> {
     updateNode(nodeID, (node) => (node.kind === "output" ? { ...node, objectURL: cached, previewURL: undefined, imageLoadFailed: false } : node));
     return;
   }
-  const token = await resolveAccessToken();
-  if (!token) {
-    updateNode(nodeID, (node) => (node.kind === "output" ? { ...node, imageLoadFailed: true } : node));
-    return;
-  }
   try {
-    const result = await fetchFileContent(token, fileID);
-    const objectURL = URL.createObjectURL(result.blob);
-    objectURLCache.set(fileID, objectURL);
+    const source = await resolveCanvasAssetSource(fileID);
+    objectURLCache.set(fileID, source);
     updateNode(nodeID, (node) =>
       // 加载期间节点可能已被复用写入其他结果，避免旧图覆盖新引用
       node.kind === "output" && node.fileID === fileID
-        ? { ...node, objectURL, previewURL: undefined, imageLoadFailed: false }
+        ? { ...node, objectURL: source, previewURL: undefined, imageLoadFailed: false }
         : node,
     );
   } catch {
@@ -656,19 +666,11 @@ async function loadImageNodePreview(nodeID: string, fileID: string): Promise<voi
   updateNode(nodeID, (node) => (isReferencePreviewNode(node) && node.reference?.fileID === fileID
     ? { ...node, previewLoading: true, previewFailed: false }
     : node));
-  const token = await resolveAccessToken();
-  if (!token) {
-    updateNode(nodeID, (node) => (isReferencePreviewNode(node) && node.reference?.fileID === fileID
-      ? { ...node, previewLoading: false, previewFailed: true }
-      : node));
-    return;
-  }
   try {
-    const result = await fetchFileContent(token, fileID);
-    const objectURL = URL.createObjectURL(result.blob);
-    objectURLCache.set(fileID, objectURL);
+    const source = await resolveCanvasAssetSource(fileID);
+    objectURLCache.set(fileID, source);
     updateNode(nodeID, (node) => (isReferencePreviewNode(node) && node.reference?.fileID === fileID
-      ? { ...node, previewURL: objectURL, previewLoading: false, previewFailed: false }
+      ? { ...node, previewURL: source, previewLoading: false, previewFailed: false }
       : node));
   } catch {
     updateNode(nodeID, (node) => (isReferencePreviewNode(node) && node.reference?.fileID === fileID

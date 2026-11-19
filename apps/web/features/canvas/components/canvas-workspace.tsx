@@ -54,6 +54,17 @@ import {
 import { concatTimeline, fetchFileContent, type TimelineConcatAudioSegment, type TimelineConcatSegment } from "@/shared/api/file";
 import type { ConversationOptions } from "@/shared/api/conversation-types";
 import { resolveAccessToken } from "@/shared/auth/resolve-access-token";
+import { requestDirectURLs } from "@/shared/lib/file-direct-url";
+
+// 画布内资产预览：优先对象存储直链，直链不可签发时回退鉴权内容接口并生成 blob 地址。
+async function resolveCanvasPreviewSource(accessToken: string, fileID: string): Promise<string> {
+  const direct = await requestDirectURLs(fileID);
+  if (direct.contentURL) {
+    return direct.contentURL;
+  }
+  const result = await fetchFileContent(accessToken, fileID);
+  return URL.createObjectURL(result.blob);
+}
 
 // 画布布局断点：与持久化的使用模式判定一致，窄屏（<1024px）走移动端对话对话框
 function useCanvasCompactLayout(): boolean {
@@ -594,8 +605,7 @@ export function CanvasWorkspace() {
       return;
     }
     try {
-      const result = await fetchFileContent(token, fileID);
-      const objectURL = URL.createObjectURL(result.blob);
+      const objectURL = await resolveCanvasPreviewSource(token, fileID);
       previewMediaURLRef.current = objectURL;
       setPreviewMedia({ source: objectURL, fileName, kind });
     } catch {
@@ -958,8 +968,7 @@ export function CanvasWorkspace() {
       return;
     }
     try {
-      const result = await fetchFileContent(token, node.fileID);
-      const objectURL = URL.createObjectURL(result.blob);
+      const objectURL = await resolveCanvasPreviewSource(token, node.fileID);
       previewMediaURLRef.current = objectURL;
       setPreviewMedia({ source: objectURL, fileName: node.fileName ?? "", kind });
     } catch {
@@ -989,8 +998,7 @@ export function CanvasWorkspace() {
       return;
     }
     try {
-      const result = await fetchFileContent(token, reference.fileID);
-      const objectURL = URL.createObjectURL(result.blob);
+      const objectURL = await resolveCanvasPreviewSource(token, reference.fileID);
       if (asset.kind === "image") {
         setPreviewNode({
           id: asset.sourceNodeID, kind: "output", x: 0, y: 0, createdAt: 0,
