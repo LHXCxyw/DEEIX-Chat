@@ -5,12 +5,22 @@
 在仓库根目录执行（首次安装需要初始化一次，之后更新只需 build + up）：
 
 ```bash
-docker compose -f docker-compose.yml --profile build-only build
+docker compose -f docker-compose.yml build
+docker compose -f docker-compose.agent-build.yml build
 docker compose -f docker-compose.yml run --rm config-init   # 仅首次安装 / 重建配置
 docker compose -f docker-compose.yml up -d
 ```
 
-不需要复制配置、运行宿主脚本、Compose overlay、手填 digest、宿主 `docker save` 或私有镜像仓库 token。默认启用 **command + project-browser**，并启动前后端应用、PostgreSQL/pgvector 和 Redis。
+执行器镜像只在部署阶段构建；运行文件 `docker-compose.yml` 不包含它们，编排面板不会出现额外的构建服务。
+
+也可以使用封装脚本，避免漏步骤：
+
+```bash
+bash deploy/install.sh   # 首次安装：构建 + 初始化 + 启动；已有配置时自动跳过初始化
+bash deploy/update.sh    # 更新：构建执行器镜像 + 重建并启动 app
+```
+
+不需要复制配置、手写宿主脚本、Compose overlay、手填 digest、宿主 `docker save` 或私有镜像仓库 token。默认启用 **command + project-browser**，并启动前后端应用、PostgreSQL/pgvector 和 Redis。
 
 `deploy/one-click.sh` 只是镜像内的可信入口，不再作为宿主部署脚本；`compose.agent.yml` 已退役为空映射。请勿使用旧 overlay、`.env` 或 `credentials.json` 部署方式。
 
@@ -24,20 +34,54 @@ docker compose -f docker-compose.yml up -d
 | `postgres` | 常驻 | 官方 `pgvector/pgvector:pg16` |
 | `redis` | 常驻 | 官方 `redis:7-bookworm` |
 | `config-init` | 一次性（`init` profile） | 仅在显式执行 `run --rm config-init` 时运行，生成/保留配置与密码，结束即删除 |
-| `agent-command` | build-only（不创建容器） | 只用于构建 `deeix-agent-command:local` |
-| `agent-browser` | build-only（不创建容器） | 只用于构建 `deeix-agent-browser:local`（`project-browser` 目标） |
+| `agent-command` | 仅构建（不在运行文件内） | 由 `docker-compose.agent-build.yml` 构建 `deeix-agent-command:local` |
+| `agent-browser` | 仅构建（不在运行文件内） | 由 `docker-compose.agent-build.yml` 构建 `deeix-agent-browser:local`（`project-browser` 目标） |
 
-`up -d` 默认只创建 `app`、`postgres`、`redis`；上述三类一次性服务不会留下停止容器。不存在 runner、DinD、内部 registry、seed、`agent-init` 或 `runner-socket-init`。
+`up -d` 默认只创建 `app`、`postgres`、`redis`；`config-init` 只在显式执行时运行一次。执行器镜像由独立的构建文件产出，不会创建容器、也不会出现在运行项目的服务列表里。不存在 runner、DinD、内部 registry、seed、`agent-init` 或 `runner-socket-init`。
 
 ### 构建与启动链路
 
-`--profile build-only build` 用根 `Dockerfile` 构建 `app`，并分别构建两个 agent 镜像。`agent-command` 的 `deploy/services/agent-command/Dockerfile` 默认使用公开 Python 基础镜像，管理员仍可通过 `--build-arg BASE_IMAGE=<审核过的镜像>` 覆盖；`agent-browser` 使用 `deploy/services/agent-browser/Dockerfile` 的 `project-browser` 目标。
+`docker-compose.agent-build.yml` 只定义两个执行器镜像的构建，不定义任何运行服务；`docker-compose.yml build` 负责构建 `app`。`agent-command` 的 `deploy/services/agent-command/Dockerfile` 默认使用公开 Python 基础镜像，管理员仍可通过 `--build-arg BASE_IMAGE=<审核过的镜像>` 覆盖；`agent-browser` 使用 `deploy/services/agent-browser/Dockerfile` 的 `project-browser` 目标。
 
-两个 agent 镜像满足后端 readiness 校验：`linux`、`User 65532:65532`、固定 Entrypoint、`io.deeix.agent.runner` / `io.deeix.agent.runner-version` / `io.deeix.agent.protocol` 标签、Healthcheck，且不声明 `Volumes`。
+两个 agent 镜像满足后端 readiness 校验：`linux`、`User 65532:65532`、固定 Entrypoint、`io.deeix.agent.runner` / `io.deeix.agent.runner-version` / `io.deeix.agent.protocol` 标签、Healthcheck，且不声明 `Volumes`；另带 `io.deeix.agent.keep="true"`，供清理命令按标签排除。
 
 首次安装顺序：`run --rm config-init` 生成/检查根 `config.yaml` 与 `data/agent-deploy` 密码文件（容器结束即删除）；随后 `up -d` 启动 PostgreSQL、Redis 并通过健康检查，最后启动 `app`。已有配置的升级不需要再执行初始化。
 
-`app` 入口在容器内校验 `/run/deeix-config/config.yaml`，对 `deeix-agent-command:local` 与 `deeix-agent-browser:local` 执行 `docker image inspect`，读取 `.Id`（必须为 `sha256:<64hex>`）并校验 `io.deeix.agent.runner` 标签分别为 `deeix-agent-command`、`deeix-agent-project-browser`。随后注入 `AGENT_COMMAND_ENABLED`、`AGENT_COMMAND_IMAGE`、`AGENT_COMMAND_ALLOWED_IMAGES` 及对应的 `AGENT_PROJECT_BROWSER_*` 变量，复制配置到 `/app/config.yaml` 并设置 `CONFIG_FILE`，最后 `exec /app/deeix-chat`。入口不读取 `runtime.env`，不使用 `eval`/`source`，也不接受用户传入的镜像名。
+`app` 入口在容器内校验 `/run/deeix-config/config.yaml`，对 `deeix-agent-command:local` 与 `deeix-agent-browser:local` 执行 `docker image inspect`，读取 `.Id`（必须为 `sha256:<64hex>`）并校验 `io.deeix.agent.runner` 标签分别为 `deeix-agent-command`、`deeix-agent-project-browser`。校验通过时注入 `AGENT_COMMAND_ENABLED`、`AGENT_COMMAND_IMAGE`、`AGENT_COMMAND_ALLOWED_IMAGES` 及对应的 `AGENT_PROJECT_BROWSER_*` 变量；镜像缺失或元数据不符时只把对应能力的 `*_ENABLED` 置为 `false` 并打印警告，应用照常启动，不会进入重启循环。随后复制配置到 `/app/config.yaml` 并设置 `CONFIG_FILE`，最后 `exec /app/deeix-chat`。入口不读取 `runtime.env`，不使用 `eval`/`source`，也不接受用户传入的镜像名。
+
+### 执行器镜像的清理与恢复
+
+执行器镜像按需使用，空闲时没有任何容器引用，因此 `docker image prune -a` 会把它当作无用镜像删除。两个镜像已带 `io.deeix.agent.keep="true"`，清理时应排除该标签：
+
+```bash
+docker image prune -a -f --filter "label!=io.deeix.agent.keep=true"
+```
+
+面板或脚本若执行不带该过滤参数的清理，镜像仍会被删除。删除后 `app` 不会崩溃，只会让命令与内网浏览器能力变为不可用；恢复顺序固定为：
+
+```bash
+docker compose -f docker-compose.agent-build.yml build
+docker compose -f docker-compose.yml up -d --force-recreate app
+```
+
+第二条命令不能省略：镜像 ID 在 app 启动时固化到环境变量，只重建镜像不重建 app 容器，能力仍然是不可用。不要在恢复前执行 `restart app`，入口会读不到镜像。封装命令：`bash deploy/update.sh`。
+
+### 镜像守卫（可选）
+
+如果清理动作不受控（例如面板的一键清理），可以在宿主侧周期执行守卫脚本：镜像缺失时自动重建执行器镜像；app 固化的镜像 ID 与本地不一致时自动重建 app 容器。
+
+```bash
+bash deploy/ensure-agent-images.sh            # 检查并修复
+bash deploy/ensure-agent-images.sh --dry-run  # 只检查；需要处理时退出码 2
+```
+
+cron（root，路径按实际部署替换）：
+
+```cron
+*/10 * * * * cd /data/wwwroot/chat.xianyuw.cn/DEEIX-Chat && bash deploy/ensure-agent-images.sh >> /var/log/deeix-agent-guard.log 2>&1
+```
+
+脚本使用 flock 互斥，不会与手动更新并发构建；只执行构建与 `up -d --force-recreate app`，不做任何 prune 或 rmi。
 
 ### 前提与兼容边界
 
@@ -52,7 +96,8 @@ docker compose -f docker-compose.yml up -d
 `app` 默认把宿主 `/var/run/docker.sock` 挂载到容器内同名路径，后端使用容器内 Docker CLI 在同机 daemon 上启动受限任务容器。`AGENT_DOCKER_HOST` 留空即可。
 
 ```bash
-docker compose -f docker-compose.yml --profile build-only build
+docker compose -f docker-compose.yml build
+docker compose -f docker-compose.agent-build.yml build
 docker compose -f docker-compose.yml run --rm config-init   # 仅首次安装 / 重建配置
 docker compose -f docker-compose.yml up -d
 ```
@@ -69,7 +114,8 @@ export AGENT_DOCKER_TLS_VERIFY=true
 export AGENT_DOCKER_CERT_PATH=/run/deeix-config/tls
 export DEEIX_DOCKER_SOCKET=/dev/null
 
-docker compose -f docker-compose.yml --profile build-only build
+docker compose -f docker-compose.yml build
+docker compose -f docker-compose.agent-build.yml build
 docker compose -f docker-compose.yml run --rm config-init   # 仅首次安装 / 重建配置
 docker compose -f docker-compose.yml up -d
 ```
@@ -88,7 +134,7 @@ docker compose -f docker-compose.yml up -d
 
 原路径保持：`data/storage` → `/app/storage`、`data/app` → `/app/data`、`data/postgres` → PostgreSQL 原路径、`data/redis` → `/data`。`app` 把根配置快照复制到 `/app/config.yaml`，维持旧相对路径语义；改动根配置后重新执行初始化与启动命令。
 
-升级前备份根 `config.yaml` 与整个 `data`，更新源码后执行 `--profile build-only build` 与 `up -d`；配置未变化时无需重跑 `config-init`，需要重跑时执行 `docker compose -f docker-compose.yml run --rm config-init`。迁移或升级**无需 `down -v`，禁止用删卷解决问题**。更新失败不执行 down/prune，不清空数据；已经运行的旧 app 可能仍在运行，不能把旧 app healthy 误当作本次升级成功，必须核对日志与 app 健康状态。
+升级前备份根 `config.yaml` 与整个 `data`，更新源码后执行 `docker compose -f docker-compose.yml build`、`docker compose -f docker-compose.agent-build.yml build` 与 `up -d`（执行器镜像重建后需 `up -d --force-recreate app` 以刷新固化的镜像 ID）；配置未变化时无需重跑 `config-init`，需要重跑时执行 `docker compose -f docker-compose.yml run --rm config-init`。迁移或升级**无需 `down -v`，禁止用删卷解决问题**。更新失败不执行 down/prune，不清空数据；已经运行的旧 app 可能仍在运行，不能把旧 app healthy 误当作本次升级成功，必须核对日志与 app 健康状态。
 
 ## 状态、健康和日志
 

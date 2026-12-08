@@ -1,6 +1,6 @@
-# 唯一入口：docker compose -f docker-compose.yml --profile build-only build && docker compose -f docker-compose.yml up -d
-# 运行中常驻容器只有 app、postgres、redis。
-# agent-command / agent-browser 只用于构建镜像（profile: build-only），不会创建运行容器。
+# 运行入口：docker compose -f docker-compose.yml up -d
+# 执行器镜像在部署阶段单独构建：docker compose -f docker-compose.agent-build.yml build
+# 运行中常驻容器只有 app、postgres、redis；config-init 属于 init profile。
 # config-init 只做一次性配置初始化（profile: init），默认 up 不会创建它。
 # 首次安装：先 build，再 `docker compose -f docker-compose.yml run --rm config-init`，最后 up -d。
 name: deeix-chat
@@ -95,30 +95,6 @@ services:
       retries: 10
       start_period: 5s
     networks: [deeix-chat]
-
-  # build-only：仅负责构建本地镜像，不创建运行容器
-  agent-command:
-    build:
-      context: deploy/services/agent-command
-    image: deeix-agent-command:local
-    pull_policy: never
-    entrypoint: ["/bin/true"]
-    command: []
-    network_mode: none
-    restart: "no"
-    profiles: ["build-only"]
-
-  agent-browser:
-    build:
-      context: deploy/services/agent-browser
-      target: project-browser
-    image: deeix-agent-browser:local
-    pull_policy: never
-    entrypoint: ["/bin/true"]
-    command: []
-    network_mode: none
-    restart: "no"
-    profiles: ["build-only"]
 
 networks:
   deeix-chat:

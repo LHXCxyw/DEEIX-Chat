@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	portllm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
@@ -572,6 +573,60 @@ func TestGeminiImageGenerationStream(t *testing.T) {
 	}
 	if len(usageEvents) != 1 || usageEvents[0].InputTokens != 10 || usageEvents[0].OutputTokens != 3 {
 		t.Fatalf("expected usage event, got %#v", usageEvents)
+	}
+}
+
+// 兼容网关把图片写成 Markdown 地址时，必须提取为结构化图片并从正文移除，
+// 否则正文 URL 会进入画布并被前端跨域 fetch。
+func TestParseGeminiImageGenerationOutputFromMarkdownURL(t *testing.T) {
+	const wantURL = "https://img.xianyuxwo.cc/image-host/uploads/20261208/79f782371d45201e.jpeg"
+	output, err := parseGeminiImageGenerationOutput([]byte(`{
+		"candidates": [
+			{
+				"content": {
+					"parts": [
+						{"text": "先分析任务", "thought": true},
+						{"text": "请收下这张为您生成的图片。"},
+						{"text": "![image](` + wantURL + `)"}
+					],
+					"role": "model"
+				},
+				"finishReason": "STOP"
+			}
+		],
+		"model": "gemini-nano-banana-2.1"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(output.GeneratedImages) != 1 {
+		t.Fatalf("expected one extracted image, got %#v", output.GeneratedImages)
+	}
+	image := output.GeneratedImages[0]
+	if image.URL != wantURL || image.B64JSON != "" || image.MIMEType != "image/jpeg" {
+		t.Fatalf("unexpected image: %#v", image)
+	}
+	if strings.Contains(output.Text, wantURL) || strings.Contains(output.Text, "![image]") {
+		t.Fatalf("markdown image was not removed from text: %q", output.Text)
+	}
+	if !strings.Contains(output.Text, "请收下这张为您生成的图片。") {
+		t.Fatalf("unexpected text: %q", output.Text)
+	}
+	if image.RevisedPrompt != output.Text {
+		t.Fatalf("revised prompt mismatch: %q vs %q", image.RevisedPrompt, output.Text)
+	}
+}
+
+func TestExtractGeminiMarkdownImages(t *testing.T) {
+	images, cleaned := extractGeminiMarkdownImages("前缀 ![a](https://h.test/a.png) 中段 ![b](https://h.test/a.png) 结尾")
+	if len(images) != 1 || images[0].URL != "https://h.test/a.png" || images[0].MIMEType != "image/png" {
+		t.Fatalf("unexpected images: %#v", images)
+	}
+	if strings.Contains(cleaned, "http") || !strings.Contains(cleaned, "前缀") || !strings.Contains(cleaned, "结尾") {
+		t.Fatalf("unexpected cleaned text: %q", cleaned)
+	}
+	if images, cleaned := extractGeminiMarkdownImages("没有图片"); images != nil || cleaned != "没有图片" {
+		t.Fatalf("plain text changed: %#v %q", images, cleaned)
 	}
 }
 

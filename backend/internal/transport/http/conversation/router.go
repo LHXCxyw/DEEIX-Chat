@@ -87,6 +87,7 @@ func (m *Module) RegisterRoutes(authRequired *gin.RouterGroup, gate middleware.F
 	authRequired.POST("/files/embeddings", m.Handler.SubmitFileEmbeddings)
 	// 批量换取媒体文件的对象直链；直链不可用时返回空地址，前端回退鉴权内容接口。
 	authRequired.POST("/files/direct-urls", m.Handler.GetFileDirectURLs)
+	authRequired.GET("/artifacts/:public_id/file", m.Handler.DownloadArtifactFile)
 	authRequired.GET("/files/:file_id/processing", m.Handler.GetFileProcessingStatus)
 	authRequired.GET("/files/:file_id/extract", m.Handler.GetFileExtract)
 	authRequired.PATCH("/files/:file_id", m.Handler.UpdateFile)

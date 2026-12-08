@@ -364,6 +364,12 @@ func (s *Service) executeToolCall(ctx context.Context, input ExecuteToolInput) (
 	if toolName == "workspace_run_command" {
 		return s.executeWorkspaceCommand(ctx, input)
 	}
+	if toolName == "artifact_publish" {
+		return s.executeArtifactPublish(ctx, input)
+	}
+	if toolName == continuationContextToolName {
+		return s.executeContinuationContext(ctx, input)
+	}
 	if isProjectTool(toolName) {
 		return s.executeProjectTool(ctx, input)
 	}

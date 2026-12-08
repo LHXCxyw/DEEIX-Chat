@@ -49,6 +49,12 @@ var (
 	ErrFileNotFound = apperr.New("file.not_found", "file not found")
 	// ErrProjectFileVersionConflict 文件已被修改或删除，需要重新读取后再保存。
 	ErrProjectFileVersionConflict = apperr.New("project.file_version_conflict", "project file version conflict; reload before saving")
+	// ErrArtifactNotFound 产物不存在、未提交或不属于当前用户。
+	ErrArtifactNotFound = apperr.New("artifact.not_found", "artifact not found")
+	// ErrArtifactSourceChanged 产物绑定的输入快照与当前工作区不一致。
+	ErrArtifactSourceChanged = apperr.New("artifact.source_changed", "workspace changed since artifact was created; regenerate the artifact before publishing")
+	// ErrArtifactPublishConflict 目标文件在发布前被修改或创建，发布未执行。
+	ErrArtifactPublishConflict = apperr.New("artifact.publish_conflict", "target file changed before publish; reload and retry")
 	// ErrInvalidProjectFileVersion 预期版本必须为非负整数。
 	ErrInvalidProjectFileVersion = apperr.New("project.invalid_expected_version", "expected_version must be a non-negative integer")
 	// ErrFileInUse 文件正在被头像、知识库等资源使用。

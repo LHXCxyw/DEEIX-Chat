@@ -65,16 +65,38 @@ type Request struct {
 	Permission    Permission
 	Image         string
 	Command       []string
-	Stdin         []byte
-	Limits        Limits
+	// ExportPaths 是容器工作区内声明的导出路径，执行结束后由适配器复制并校验。
+	ExportPaths []string
+	Stdin       []byte
+	Limits      Limits
 }
 
 // Result 的退出码来自容器检查；非零退出码不等同于适配器错误。
-// Output 为按到达顺序合并的 stdout/stderr，不支持文件导出。
+// Output 为按到达顺序合并的 stdout/stderr；Exports 只在显式声明导出时填充。
 type Result struct {
 	ContainerName string
 	Output        []byte
+	Exports       []ExportedFile
 	ExitCode      int
+}
+
+const (
+	// MaxExportPaths 是单次执行允许声明的导出路径数上限。
+	MaxExportPaths = 16
+	// MaxExportFiles 是单次执行允许导出的文件数上限，与产物契约保持一致。
+	MaxExportFiles = 128
+	// MaxExportFileBytes 是单个导出文件大小上限。
+	MaxExportFileBytes = 8 << 20
+	// MaxExportTotalBytes 是单次导出总字节上限。
+	MaxExportTotalBytes = 64 << 20
+)
+
+// ExportedFile 是执行器显式导出的文件；内容已在适配器内完成大小与哈希校验。
+type ExportedFile struct {
+	Path      string
+	SizeBytes int64
+	SHA256    string
+	Content   []byte
 }
 
 type Executor interface {

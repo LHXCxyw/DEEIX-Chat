@@ -133,6 +133,19 @@ function extensionFromMIME(mimeType: string): string {
   }
 }
 
+// 浏览器只能读取同源图片字节；第三方图片域名通常不返回 CORS 头，
+// 直接 fetch 会失败并污染控制台，因此这里显式拒绝，改由服务端产物链路恢复。
+function isSameOriginURL(source: string): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  try {
+    return new URL(source, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 export async function canvasChatImageSourceToFile(
   source: CanvasChatImageSource,
   signal: AbortSignal,
@@ -142,6 +155,9 @@ export async function canvasChatImageSourceToFile(
     return new File([bytes], `canvas-chat-image.${source.extension}`, { type: source.mimeType });
   }
 
+  if (!isSameOriginURL(source.source)) {
+    throw new Error("外部图片地址不能由浏览器直接读取");
+  }
   const response = await fetch(source.source, { signal });
   if (!response.ok) {
     throw new Error(`图片下载失败（HTTP ${response.status}）`);

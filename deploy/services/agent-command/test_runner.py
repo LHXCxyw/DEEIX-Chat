@@ -52,6 +52,41 @@ class RunnerTests(unittest.TestCase):
             "status": "ok",
         })
 
+    def test_reject_unsafe_export_paths(self):
+        for path in ("/etc/passwd", "../x", "a/../b", "a\\b", "a:b", "./a"):
+            request = self.request()
+            request["exports"] = [path]
+            with self.assertRaises(ValueError):
+                runner.run(request)
+
+    def test_reject_overlapping_exports(self):
+        request = self.request()
+        request["exports"] = ["dist", "dist/app.js"]
+        with self.assertRaises(ValueError):
+            runner.run(request)
+
+    @unittest.skipUnless(os.name == "posix", "真实执行仅支持 Linux runner")
+    def test_export_manifest(self):
+        request = self.request()
+        request["argv"] = [sys.executable, "-c",
+                           "import os; os.makedirs('dist', exist_ok=True); open('dist/a.txt','wb').write(b'abc')"]
+        request["exports"] = ["dist", "missing.txt"]
+        result = runner.run(request)
+        self.assertEqual(result["export_error"], "")
+        self.assertEqual(result["exports"], [{
+            "path": "dist/a.txt", "size": 3, "sha256": hashlib.sha256(b"abc").hexdigest(),
+        }])
+
+    @unittest.skipUnless(os.name == "posix", "真实执行仅支持 Linux runner")
+    def test_export_rejects_symlink(self):
+        request = self.request()
+        request["argv"] = [sys.executable, "-c",
+                           "import os; os.makedirs('dist', exist_ok=True); os.symlink('/etc/passwd', 'dist/link.txt')"]
+        request["exports"] = ["dist"]
+        result = runner.run(request)
+        self.assertEqual(result["exports"], [])
+        self.assertNotEqual(result["export_error"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

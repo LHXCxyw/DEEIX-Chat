@@ -13,6 +13,7 @@ spec.loader.exec_module(prepare)
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = ROOT / 'docker-compose.yml'
+BUILD_COMPOSE = ROOT / 'docker-compose.agent-build.yml'
 ENTRY = ROOT / 'deploy/one-click.sh'
 
 
@@ -41,15 +42,14 @@ class DeploymentLayoutTests(unittest.TestCase):
     def setUpClass(cls):
         cls.compose = COMPOSE.read_text(encoding='utf-8')
         cls.services = service_blocks(cls.compose)
+        cls.build_compose = BUILD_COMPOSE.read_text(encoding='utf-8')
+        cls.build_services = service_blocks(cls.build_compose)
         cls.entry = ENTRY.read_text(encoding='utf-8')
 
     def test_runtime_containers_are_only_app_postgres_redis(self):
-        self.assertEqual(set(self.services),
-                         {'config-init', 'app', 'postgres', 'redis', 'agent-command', 'agent-browser'})
-        build_only = {name for name, body in self.services.items() if '/bin/true' in body}
-        self.assertEqual(build_only, {'agent-command', 'agent-browser'})
-        running = set(self.services) - {'config-init'} - build_only
-        self.assertEqual(running, {'app', 'postgres', 'redis'})
+        self.assertEqual(set(self.services), {'config-init', 'app', 'postgres', 'redis'})
+        self.assertEqual(set(self.build_services), {'agent-command', 'agent-browser'})
+        self.assertIn('name: deeix-chat', self.build_compose)
         for forbidden in ('runner', 'runner-registry', 'runner-socket-init', 'agent-init', 'dind', 'registry', 'seed'):
             self.assertNotIn(forbidden, self.compose)
 
@@ -75,17 +75,17 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertIn('image: redis:7-bookworm', self.services['redis'])
         self.assertIn('pull_policy: missing', self.services['postgres'])
         self.assertIn('pull_policy: missing', self.services['redis'])
-        for name in ('app', 'config-init', 'agent-command', 'agent-browser'):
+        for name in ('app', 'config-init'):
             self.assertIn('pull_policy: never', self.services[name])
-        command = self.services['agent-command']
+        for name in ('agent-command', 'agent-browser'):
+            self.assertIn('pull_policy: never', self.build_services[name])
+        command = self.build_services['agent-command']
         self.assertIn('context: deploy/services/agent-command', command)
         self.assertIn('image: deeix-agent-command:local', command)
-        self.assertIn('profiles: ["build-only"]', command)
-        browser = self.services['agent-browser']
+        browser = self.build_services['agent-browser']
         self.assertIn('context: deploy/services/agent-browser', browser)
         self.assertIn('target: project-browser', browser)
         self.assertIn('image: deeix-agent-browser:local', browser)
-        self.assertIn('profiles: ["build-only"]', browser)
 
     def test_one_click_has_only_config_and_app_modes(self):
         modes = set(re.findall(r'^  ([a-z][a-z-]*)\)\s*$', self.entry, re.MULTILINE))
@@ -109,11 +109,24 @@ class DeploymentLayoutTests(unittest.TestCase):
                          'exec /app/deeix-chat'):
             self.assertIn(expected, self.entry)
 
+    def test_agent_image_guard_rebuilds_and_recreates(self):
+        guard = (ROOT / 'deploy/ensure-agent-images.sh').read_text(encoding='utf-8')
+        for expected in ('docker-compose.agent-build.yml build',
+                         'up -d --force-recreate app',
+                         '/proc/1/environ',
+                         'deeix-agent-command:local',
+                         'deeix-agent-browser:local',
+                         '--dry-run'):
+            self.assertIn(expected, guard)
+        self.assertNotIn('prune', guard)
+        self.assertNotIn('rmi', guard)
+
     def test_agent_images_meet_readiness_metadata(self):
         command = (ROOT / 'deploy/services/agent-command/Dockerfile').read_text(encoding='utf-8')
         for expected in ('ARG BASE_IMAGE=python:3.12-slim-bookworm', 'FROM ${BASE_IMAGE}',
                          'USER 65532:65532', 'io.deeix.agent.runner="deeix-agent-command"',
                          'io.deeix.agent.runner-version="1.0.0"', 'io.deeix.agent.protocol="1"',
+                         'io.deeix.agent.keep="true"',
                          'ENTRYPOINT ["/usr/local/bin/python3", "-I", "/opt/deeix/runner.py"]',
                          'HEALTHCHECK'):
             self.assertIn(expected, command)
@@ -123,6 +136,7 @@ class DeploymentLayoutTests(unittest.TestCase):
                          'io.deeix.agent.runner="deeix-agent-project-browser"',
                          'io.deeix.agent.sandbox-policy="moby-27.5.1-chromium-userns-v2"',
                          'io.deeix.agent.runner-version="1.0.0"', 'io.deeix.agent.protocol="1"',
+                         'io.deeix.agent.keep="true"',
                          'ENTRYPOINT ["/usr/local/bin/node", "/app/src/project-browser-cli.js"]',
                          'HEALTHCHECK'):
             self.assertIn(expected, browser)

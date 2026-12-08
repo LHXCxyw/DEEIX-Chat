@@ -2937,22 +2937,27 @@ const canvasStoreImplementation = {
         if (!token) {
           return;
         }
-        const sourceFile = await canvasChatImageSourceToFile(imageSource, new AbortController().signal);
-        const uploaded = await uploadFile(token, sourceFile, { purpose: "generated_image" });
-        mediaAttachments.push({
-          fileID: uploaded.file.fileID,
-          fileName: uploaded.file.fileName,
-          mimeType: uploaded.file.mimeType,
-          detectedMime: "",
-          fileCategory: "",
-          sizeBytes: uploaded.file.sizeBytes,
-          durationSeconds: undefined,
-          kind: "image",
-          processingStatus: "",
-          processingReady: false,
-          processingErrorCode: "",
-          processingErrorMessage: "",
-        });
+        try {
+          const sourceFile = await canvasChatImageSourceToFile(imageSource, new AbortController().signal);
+          const uploaded = await uploadFile(token, sourceFile, { purpose: "generated_image" });
+          mediaAttachments.push({
+            fileID: uploaded.file.fileID,
+            fileName: uploaded.file.fileName,
+            mimeType: uploaded.file.mimeType,
+            detectedMime: "",
+            fileCategory: "",
+            sizeBytes: uploaded.file.sizeBytes,
+            durationSeconds: undefined,
+            kind: "image",
+            processingStatus: "",
+            processingReady: false,
+            processingErrorCode: "",
+            processingErrorMessage: "",
+          });
+        } catch {
+          // 外部图片地址无法跨域读取，或临时下载失败：不中断生成结果处理，
+          // 交由下方“无可用产物”分支提示，并等待服务端产物/重试链路恢复。
+        }
       }
     }
 

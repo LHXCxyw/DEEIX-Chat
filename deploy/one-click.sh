@@ -43,15 +43,19 @@ prepare_docker_global() {
 }
 
 # 只接受构建产物固定标签，镜像名不可由用户输入。
+# 镜像缺失或元数据不符时返回非零，由调用方降级为禁用对应能力；
+# 整个应用不能因为执行镜像被清理而无法启动。
 image_id() {
   local image=$1 expected=$2 output id label
   output=$(env -u DOCKER_HOST -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH -u DOCKER_CONTEXT \
     docker "${docker_global[@]}" image inspect \
-    --format '{{.Id}}|{{index .Config.Labels "io.deeix.agent.runner"}}' "$image") \
-    || fail "无法读取镜像：$image"
+    --format '{{.Id}}|{{index .Config.Labels "io.deeix.agent.runner"}}' "$image" 2>&1) || {
+    printf '镜像不可用：%s（%s）\n' "$image" "${output%%$'\n'*}" >&2
+    return 1
+  }
   IFS='|' read -r id label <<< "$output"
-  [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "镜像 ID 格式错误：$image"
-  [[ "$label" == "$expected" ]] || fail "镜像标签不匹配：$image"
+  [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || { printf '镜像 ID 格式错误：%s\n' "$image" >&2; return 1; }
+  [[ "$label" == "$expected" ]] || { printf '镜像标签不匹配：%s（期望 %s，实际 %s）\n' "$image" "$expected" "$label" >&2; return 1; }
   printf '%s\n' "$id"
 }
 
@@ -63,14 +67,24 @@ case "${1:-}" in
     config=/run/deeix-config/config.yaml
     [[ -f "$config" && -s "$config" && ! -L "$config" ]] || fail '缺少可信配置 /run/deeix-config/config.yaml'
     prepare_docker_global
-    command_image=$(image_id deeix-agent-command:local deeix-agent-command)
-    browser_image=$(image_id deeix-agent-browser:local deeix-agent-project-browser)
-    export AGENT_COMMAND_ENABLED=true
-    export AGENT_COMMAND_IMAGE="$command_image"
-    export AGENT_COMMAND_ALLOWED_IMAGES="$command_image"
-    export AGENT_PROJECT_BROWSER_ENABLED=true
-    export AGENT_PROJECT_BROWSER_IMAGE="$browser_image"
-    export AGENT_PROJECT_BROWSER_ALLOWED_IMAGES="$browser_image"
+    # 执行镜像只在构建阶段产出，可能被镜像清理删除。缺失时只禁用对应能力，
+    # 保持应用与普通对话可用，避免容器反复重启。
+    if command_image=$(image_id deeix-agent-command:local deeix-agent-command); then
+      export AGENT_COMMAND_ENABLED=true
+      export AGENT_COMMAND_IMAGE="$command_image"
+      export AGENT_COMMAND_ALLOWED_IMAGES="$command_image"
+    else
+      export AGENT_COMMAND_ENABLED=false
+      printf '警告：隔离命令执行已禁用（deeix-agent-command:local 不可用）。构建镜像后执行 docker compose -f docker-compose.yml up -d --force-recreate app 恢复。\n' >&2
+    fi
+    if browser_image=$(image_id deeix-agent-browser:local deeix-agent-project-browser); then
+      export AGENT_PROJECT_BROWSER_ENABLED=true
+      export AGENT_PROJECT_BROWSER_IMAGE="$browser_image"
+      export AGENT_PROJECT_BROWSER_ALLOWED_IMAGES="$browser_image"
+    else
+      export AGENT_PROJECT_BROWSER_ENABLED=false
+      printf '警告：内网浏览器已禁用（deeix-agent-browser:local 不可用）。构建镜像后执行 docker compose -f docker-compose.yml up -d --force-recreate app 恢复。\n' >&2
+    fi
     # 快照复制到应用工作目录，保留旧相对路径语义；持久配置卷保持只读。
     cp "$config" /app/config.yaml
     chmod 0600 /app/config.yaml
@@ -78,6 +92,6 @@ case "${1:-}" in
     exec /app/deeix-chat
     ;;
   *)
-    fail '此文件为内部容器入口，请执行 docker compose -f docker-compose.yml --profile build-only build、run --rm config-init 及 up -d'
+    fail '此文件为内部容器入口，请执行 docker compose -f docker-compose.agent-build.yml build、docker compose -f docker-compose.yml build、run --rm config-init 及 up -d'
     ;;
 esac

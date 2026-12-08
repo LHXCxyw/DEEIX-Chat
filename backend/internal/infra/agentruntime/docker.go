@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,6 +78,16 @@ func (d *Docker) validate(r port.Request) error {
 	}
 	if len(r.Command) == 0 || !strings.HasPrefix(r.Command[0], "/") || path.Clean(r.Command[0]) != r.Command[0] {
 		return port.ErrInvalid
+	}
+	if len(r.ExportPaths) > port.MaxExportPaths {
+		return port.ErrInvalid
+	}
+	seenExport := make(map[string]bool, len(r.ExportPaths))
+	for _, rel := range r.ExportPaths {
+		if !safeExportPath(rel) || seenExport[rel] {
+			return port.ErrInvalid
+		}
+		seenExport[rel] = true
 	}
 	size := 0
 	for _, arg := range r.Command {
@@ -214,6 +228,13 @@ func (d *Docker) Execute(ctx context.Context, r port.Request) (result port.Resul
 	if startErr != nil && status.ExitCode == 0 {
 		return result, errors.Join(port.ErrUnavailable, startErr)
 	}
+	if len(r.ExportPaths) > 0 && status.ExitCode == 0 {
+		exports, exportErr := d.collectExports(ctx, result.ContainerName, r.ExportPaths)
+		if exportErr != nil {
+			return result, errors.Join(port.ErrUnavailable, exportErr)
+		}
+		result.Exports = exports
+	}
 	return result, nil
 }
 func createArgs(r port.Request, name string) []string {
@@ -231,6 +252,114 @@ func (d *Docker) capture(ctx context.Context, args []string, limit int64) ([]byt
 	}
 	return out.bytes(), err
 }
+
+// safeExportPath 只接受容器工作区内的规范化相对路径。
+func safeExportPath(name string) bool {
+	if name == "" || len(name) > 1024 || path.IsAbs(name) || path.Clean(name) != name {
+		return false
+	}
+	if strings.ContainsAny(name, "\\:\x00") {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// exportPathMissing 识别 docker cp 的“路径不存在”，用于跳过声明但未生成的路径。
+func exportPathMissing(output string) bool {
+	text := strings.ToLower(output)
+	return strings.Contains(text, "could not find the file") || strings.Contains(text, "no such file or directory")
+}
+
+// collectExports 在容器销毁前复制声明的导出路径，并在宿主侧重新校验大小、类型与哈希。
+func (d *Docker) collectExports(ctx context.Context, container string, paths []string) ([]port.ExportedFile, error) {
+	if len(paths) == 0 || len(paths) > port.MaxExportPaths {
+		return nil, port.ErrInvalid
+	}
+	seen := make(map[string]bool, len(paths))
+	for _, rel := range paths {
+		if !safeExportPath(rel) || seen[rel] {
+			return nil, port.ErrInvalid
+		}
+		seen[rel] = true
+	}
+	tmp, err := os.MkdirTemp("", "deeix-export-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	root := filepath.Join(tmp, "root")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	// 命令可能已接近执行预算上限，复制使用独立的有界预算，但仍受调用方取消影响。
+	copyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	for _, rel := range paths {
+		dest := root + string(os.PathSeparator)
+		output, copyErr := d.capture(copyCtx, []string{"cp", "--follow-link=false", container + ":/workspace/" + rel, dest}, 8<<10)
+		if copyErr != nil {
+			// 声明了但未生成的路径按空处理，与 runner 清单保持一致。
+			if exportPathMissing(string(output)) {
+				continue
+			}
+			return nil, fmt.Errorf("导出路径复制失败：%w（%s）", copyErr, strings.TrimSpace(string(output)))
+		}
+	}
+	var files []port.ExportedFile
+	var total int64
+	walkErr := filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		// 符号链接、设备等非普通文件一律拒绝，避免复制到工作区之外的内容。
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("导出只允许普通文件")
+		}
+		if info.Size() > port.MaxExportFileBytes {
+			return fmt.Errorf("导出单文件超过大小上限")
+		}
+		total += info.Size()
+		if total > port.MaxExportTotalBytes {
+			return fmt.Errorf("导出总大小超过上限")
+		}
+		if len(files) >= port.MaxExportFiles {
+			return fmt.Errorf("导出文件数超过上限")
+		}
+		relative, err := filepath.Rel(root, current)
+		if err != nil {
+			return err
+		}
+		relative = filepath.ToSlash(relative)
+		if !safeExportPath(relative) {
+			return fmt.Errorf("导出路径不合法")
+		}
+		data, err := os.ReadFile(current)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(data)
+		files = append(files, port.ExportedFile{Path: relative, SizeBytes: info.Size(), SHA256: hex.EncodeToString(sum[:]), Content: data})
+		return nil
+	})
+	if walkErr != nil {
+		return nil, walkErr
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, nil
+}
+
 func (d *Docker) cleanup(name string) error {
 	// 清理不得继承已取消的请求上下文；stop 和强制删除各有独立时间预算。
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)

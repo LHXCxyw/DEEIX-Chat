@@ -1,0 +1,18 @@
+# 执行器镜像构建专用：只在部署阶段使用，不参与运行，不会创建任何容器。
+# 用法：docker compose -f docker-compose.agent-build.yml build
+# 清理镜像后重建：先执行本命令，再执行 docker compose -f docker-compose.yml up -d --force-recreate app
+name: deeix-chat
+
+services:
+  agent-command:
+    build:
+      context: deploy/services/agent-command
+    image: deeix-agent-command:local
+    pull_policy: never
+
+  agent-browser:
+    build:
+      context: deploy/services/agent-browser
+      target: project-browser
+    image: deeix-agent-browser:local
+    pull_policy: never

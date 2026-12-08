@@ -33,7 +33,8 @@ USER 65532:65532
 LABEL io.deeix.agent.runner="deeix-agent-project-browser" \
       io.deeix.agent.sandbox-policy="moby-27.5.1-chromium-userns-v2" \
       io.deeix.agent.runner-version="1.0.0" \
-      io.deeix.agent.protocol="1"
+      io.deeix.agent.protocol="1" \
+      io.deeix.agent.keep="true"
 ENTRYPOINT ["/usr/local/bin/node", "/app/src/project-browser-cli.js"]
 HEALTHCHECK CMD ["/usr/local/bin/node", "/app/src/project-browser-cli.js", "--selftest"]
 CMD ["--selftest"]

@@ -458,9 +458,9 @@ func (s *Service) StreamMediaImage(ctx context.Context, input MediaImageInput) (
 	if hasGeneratedImages {
 		emitMediaEvent(input.OnEvent, "saving_artifact", "saving image")
 	}
-	// 上游一返回就把可显示的内容推给前端：base64 直接内联，仅 url 的结果按渠道归属决定能否直出。
-	// 下载、上传、入库继续在服务端完成，不再占用「图片出现」的等待时间。
-	previewed := emitGeneratedImagePreviews(input.OnEvent, output.GeneratedImages, route.UntrustedEndpoint)
+	// 只内联 base64 预览。上游地址不能下发到浏览器：画布与编辑流程会用 fetch 读取图片字节，
+	// 而第三方图片域名普遍不返回 CORS 头，跨域读取必然失败。字节由服务端取回后再内联预览。
+	previewed := emitGeneratedImagePreviews(input.OnEvent, output.GeneratedImages)
 	readResults := s.readGeneratedImages(ctx, output.GeneratedImages, mediaArtifactSourceFor(route))
 	readyIndexes := make([]int, 0, len(output.GeneratedImages))
 	// 待保存产物：下载瞬时失败时保留上游 URL 引用，保存职责移交输出节点逐个重试
@@ -809,40 +809,28 @@ type generatedImageSaveResult struct {
 }
 
 // emitGeneratedImagePreviews 在上游结果到手后立刻推送可显示的图片内容，供前端先展示。
-// base64 直接内联；上游地址只在用户自建渠道（自带 Key）时下发，避免平台凭据随临时链接外泄。
+// 只下发 base64 内联预览；URL-only 结果必须等服务端取回字节后再内联，避免浏览器跨域 fetch。
 // 返回每个序号是否已经推送过预览。
 func emitGeneratedImagePreviews(
 	onEvent func(string, map[string]any) error,
 	images []llm.GeneratedImage,
-	allowURLPreview bool,
 ) []bool {
 	previewed := make([]bool, len(images))
 	if onEvent == nil {
 		return previewed
 	}
 	for index, image := range images {
-		if b64 := strings.TrimSpace(image.B64JSON); b64 != "" {
-			_ = onEvent("media_image_delta", map[string]any{
-				"index":          index,
-				"b64_json":       b64,
-				"mime_type":      strings.TrimSpace(image.MIMEType),
-				"revised_prompt": strings.TrimSpace(image.RevisedPrompt),
-			})
-			previewed[index] = true
+		b64 := strings.TrimSpace(image.B64JSON)
+		if b64 == "" {
 			continue
 		}
-		if !allowURLPreview {
-			continue
-		}
-		if url := strings.TrimSpace(image.URL); url != "" {
-			_ = onEvent("media_image_delta", map[string]any{
-				"index":          index,
-				"url":            url,
-				"mime_type":      strings.TrimSpace(image.MIMEType),
-				"revised_prompt": strings.TrimSpace(image.RevisedPrompt),
-			})
-			previewed[index] = true
-		}
+		_ = onEvent("media_image_delta", map[string]any{
+			"index":          index,
+			"b64_json":       b64,
+			"mime_type":      strings.TrimSpace(image.MIMEType),
+			"revised_prompt": strings.TrimSpace(image.RevisedPrompt),
+		})
+		previewed[index] = true
 	}
 	return previewed
 }

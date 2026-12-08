@@ -7,10 +7,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	pathpkg "path"
+	"regexp"
 	"strings"
 
 	portllm "github.com/DEEIX-AI/DEEIX-Chat/backend/internal/ports/llm"
 )
+
+// geminiMarkdownImagePattern 匹配网关把图片地址内联进文本的 Markdown 形式。
+// 部分 Gemini 兼容网关不返回 inlineData，而是返回 `![image](https://...)`。
+var geminiMarkdownImagePattern = regexp.MustCompile(`!\[[^\]\r\n]*\]\(\s*<?(https?://[^\s)<>]+)>?\s*\)`)
 
 // geminiImageGenerationAdapter 实现 Google Gemini 图片生成/编辑协议。
 type geminiImageGenerationAdapter struct {
@@ -130,6 +137,17 @@ func (c *Client) generateGeminiImageGenerationStream(
 	}
 	for i := range result.GeneratedImages {
 		result.GeneratedImages[i].RevisedPrompt = strings.TrimSpace(result.Text)
+	}
+	// 网关只把图片写成 Markdown 时，从文本中提取为结构化图片并从正文移除，
+	// 交给媒体任务下载、落库，避免正文 URL 被前端跨域 fetch。
+	if len(result.GeneratedImages) == 0 {
+		if images, cleaned := extractGeminiMarkdownImages(result.Text); len(images) > 0 {
+			result.GeneratedImages = images
+			result.Text = cleaned
+			for i := range result.GeneratedImages {
+				result.GeneratedImages[i].RevisedPrompt = cleaned
+			}
+		}
 	}
 	return result, nil
 }
@@ -291,22 +309,78 @@ func buildGeminiImageGenerationParts(prompt string, images []portllm.ContentPart
 }
 
 // parseGeminiImageGenerationOutput 抽取 Gemini inlineData 图片，文本片段只作为 revised prompt。
+// 部分兼容网关把图片以 Markdown 地址写入文本，此时从文本提取为 URL 图片并从正文移除。
 func parseGeminiImageGenerationOutput(body []byte) (*portllm.GenerateOutput, error) {
 	parsed := make(map[string]any)
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, err
 	}
 	revisedPrompt := extractGeminiText(parsed)
+	images := extractGeminiGeneratedImages(parsed, revisedPrompt)
+	if len(images) == 0 {
+		markdownImages, cleaned := extractGeminiMarkdownImages(revisedPrompt)
+		if len(markdownImages) > 0 {
+			images = markdownImages
+			revisedPrompt = cleaned
+			for i := range images {
+				images[i].RevisedPrompt = cleaned
+			}
+		}
+	}
 	result := &portllm.GenerateOutput{
 		ResponseID:      strings.TrimSpace(getString(parsed["responseId"])),
 		Text:            revisedPrompt,
 		Usage:           parseGeminiUsage(parsed),
 		ToolCalls:       make([]portllm.ToolCall, 0),
 		ServerToolCalls: make([]portllm.ToolCall, 0),
-		GeneratedImages: extractGeminiGeneratedImages(parsed, revisedPrompt),
+		GeneratedImages: images,
 		RawJSON:         string(body),
 	}
 	return result, nil
+}
+
+// extractGeminiMarkdownImages 从文本中提取 Markdown 图片地址并移除对应片段。
+// 同一地址只保留一次；返回清理后的文本，避免图片同时以正文和附件出现。
+func extractGeminiMarkdownImages(text string) ([]portllm.GeneratedImage, string) {
+	matches := geminiMarkdownImagePattern.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return nil, text
+	}
+	seen := make(map[string]bool, len(matches))
+	images := make([]portllm.GeneratedImage, 0, len(matches))
+	var cleaned strings.Builder
+	last := 0
+	for _, match := range matches {
+		source := strings.TrimSpace(text[match[2]:match[3]])
+		cleaned.WriteString(text[last:match[0]])
+		last = match[1]
+		if source == "" || seen[source] {
+			continue
+		}
+		seen[source] = true
+		images = append(images, portllm.GeneratedImage{URL: source, MIMEType: geminiImageMIMETypeFromURL(source)})
+	}
+	cleaned.WriteString(text[last:])
+	return images, strings.TrimSpace(cleaned.String())
+}
+
+func geminiImageMIMETypeFromURL(source string) string {
+	name := source
+	if parsed, err := url.Parse(source); err == nil {
+		name = parsed.Path
+	}
+	switch strings.ToLower(pathpkg.Ext(name)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	default:
+		return "image/png"
+	}
 }
 
 // extractGeminiGeneratedImages 扫描所有候选内容，避免只读取第一个候选导致丢图。

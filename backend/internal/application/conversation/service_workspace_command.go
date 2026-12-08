@@ -61,7 +61,13 @@ func (s *Service) addAgentCommandTool(r *selectedToolRuntime, p AgentPermissions
 	if !p.ExecuteCode || s.agentRuntime == nil {
 		return
 	}
-	definition := llm.ToolDefinition{Name: "workspace_run_command", Description: "在断网、限额的一次性容器中执行 argv，验证当前工作区允许文本文件的哈希快照。仅返回真实退出码及输出，容器修改不会回写；不支持安装依赖、联网、秘密、宿主路径或持久修改。", InputSchema: json.RawMessage(`{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["argv"],"additionalProperties":false}`)}
+	properties := `"argv":{"type":"array","items":{"type":"string"},"minItems":1}`
+	description := "在断网、限额的一次性容器中执行 argv，验证当前工作区允许文本文件的哈希快照。仅返回真实退出码及输出，容器修改不会回写；不支持安装依赖、联网、秘密、宿主路径或持久修改。"
+	if s.artifactSvc != nil {
+		properties += `,"exports":{"type":"array","items":{"type":"string","minLength":1,"maxLength":1024},"maxItems":16}`
+		description += "可选 exports 声明容器工作区内要导出的文件或目录；仅命令成功结束时导出，经大小与哈希校验后成为固定版本产物，未声明的修改随容器销毁。"
+	}
+	definition := llm.ToolDefinition{Name: "workspace_run_command", Description: description, InputSchema: json.RawMessage(`{"type":"object","properties":{` + properties + `},"required":["argv"],"additionalProperties":false}`)}
 	r.definitions = append(r.definitions, definition)
 	r.nameMap[definition.Name] = definition.Name
 	r.schemas[definition.Name] = definition.InputSchema
@@ -73,14 +79,23 @@ type commandSnapshotFile struct {
 	SHA256  string `json:"sha256"`
 }
 type commandRunnerResult struct {
-	Protocol          int    `json:"protocol"`
-	ExitCode          int    `json:"exit_code"`
-	Stdout            string `json:"stdout"`
-	Stderr            string `json:"stderr"`
-	Timeout           bool   `json:"timeout"`
-	OutputLimit       bool   `json:"output_limit"`
-	SnapshotHash      string `json:"snapshot_hash"`
-	PersistentChanges bool   `json:"persistent_changes"`
+	Protocol          int                 `json:"protocol"`
+	ExitCode          int                 `json:"exit_code"`
+	Stdout            string              `json:"stdout"`
+	Stderr            string              `json:"stderr"`
+	Timeout           bool                `json:"timeout"`
+	OutputLimit       bool                `json:"output_limit"`
+	SnapshotHash      string              `json:"snapshot_hash"`
+	PersistentChanges bool                `json:"persistent_changes"`
+	Exports           []commandExportFile `json:"exports"`
+	ExportError       string              `json:"export_error"`
+}
+
+// commandExportFile 是 runner 返回的导出清单条目，仅用于与宿主侧复制的文件核对。
+type commandExportFile struct {
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"size"`
+	SHA256    string `json:"sha256"`
 }
 
 func commandHash(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
@@ -167,7 +182,8 @@ func (s *Service) executeWorkspaceCommand(ctx context.Context, input ExecuteTool
 		return "", fmt.Errorf("命令执行需要稳定 run/toolcall 标识")
 	}
 	var args struct {
-		Argv []string `json:"argv"`
+		Argv    []string `json:"argv"`
+		Exports []string `json:"exports"`
 	}
 	dec := json.NewDecoder(strings.NewReader(input.ArgumentsJSON))
 	dec.DisallowUnknownFields()
@@ -187,11 +203,22 @@ func (s *Service) executeWorkspaceCommand(ctx context.Context, input ExecuteTool
 	if args.Argv[0] == "" || size > 16<<10 {
 		return "", runtime.ErrInvalid
 	}
+	exportPlan, err := normalizeExportPlan(args.Exports)
+	if err != nil {
+		return "", err
+	}
+	if len(exportPlan) > 0 && s.artifactSvc == nil {
+		return "", fmt.Errorf("产物导出未启用")
+	}
 	workspaceID, files, snapshotHash, err := s.commandSnapshot(ctx, input)
 	if err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(map[string]any{"protocol": 1, "argv": args.Argv, "files": files, "snapshot_hash": snapshotHash, "timeout_seconds": 30})
+	payloadFields := map[string]any{"protocol": 1, "argv": args.Argv, "files": files, "snapshot_hash": snapshotHash, "timeout_seconds": 30}
+	if len(exportPlan) > 0 {
+		payloadFields["exports"] = exportPlan
+	}
+	payload, err := json.Marshal(payloadFields)
 	if err != nil {
 		return "", err
 	}
@@ -242,7 +269,7 @@ func (s *Service) executeWorkspaceCommand(ctx context.Context, input ExecuteTool
 	}
 	result, execErr, execPanic := runAgentExecutor(ctx, r.executor, runtime.Request{BindContainer: func(bindCtx context.Context, id runtime.ContainerIdentity) error {
 		return bindings.BindCommandContainer(bindCtx, lease, revision+2, id)
-	}, OperationID: spec.OperationID, TaskID: input.RunID, WorkspaceID: strconv.FormatUint(uint64(workspaceID), 10), Permission: runtime.Permission{TaskID: input.RunID, WorkspaceID: strconv.FormatUint(uint64(workspaceID), 10), ExecuteCode: true, Network: runtime.NetworkNone, Workspace: runtime.WorkspaceEphemeral}, Image: r.image, Command: []string{"/usr/local/bin/python3", "-I", "/opt/deeix/runner.py"}, Stdin: payload, Limits: runtime.Limits{MilliCPUs: 1000, MemoryBytes: 256 << 20, PIDs: 64, WorkspaceBytes: 64 << 20, InputBytes: 8 << 20, OutputBytes: 1 << 20, Timeout: 40 * time.Second}})
+	}, OperationID: spec.OperationID, TaskID: input.RunID, WorkspaceID: strconv.FormatUint(uint64(workspaceID), 10), Permission: runtime.Permission{TaskID: input.RunID, WorkspaceID: strconv.FormatUint(uint64(workspaceID), 10), ExecuteCode: true, Network: runtime.NetworkNone, Workspace: runtime.WorkspaceEphemeral}, Image: r.image, Command: []string{"/usr/local/bin/python3", "-I", "/opt/deeix/runner.py"}, ExportPaths: exportPlan, Stdin: payload, Limits: runtime.Limits{MilliCPUs: 1000, MemoryBytes: 256 << 20, PIDs: 64, WorkspaceBytes: 64 << 20, InputBytes: 8 << 20, OutputBytes: 1 << 20, Timeout: 40 * time.Second}})
 	if execPanic != nil {
 		// 执行器崩溃时容器状态未知，保持租约等待核对后再继续向上传播。
 		releaseLease = false
@@ -260,12 +287,17 @@ func (s *Service) executeWorkspaceCommand(ctx context.Context, input ExecuteTool
 	} else if parsed.ExitCode != 0 || parsed.Timeout || parsed.OutputLimit {
 		status = operation.Failed
 	}
-	summary, _ := json.Marshal(map[string]any{"exit_code": parsed.ExitCode, "timeout": parsed.Timeout, "snapshot_hash": snapshotHash, "persistent_changes": false, "cleanup_failed": errors.Is(execErr, runtime.ErrCleanup)})
+	exportInfo := s.commitCommandExports(ctx, input, spec.OperationID, snapshotHash, workspaceID, exportPlan, parsed, result, execErr)
+	summaryFields := map[string]any{"exit_code": parsed.ExitCode, "timeout": parsed.Timeout, "snapshot_hash": snapshotHash, "persistent_changes": false, "cleanup_failed": errors.Is(execErr, runtime.ErrCleanup), "export": exportInfo["status"]}
+	if id, ok := exportInfo["artifact_public_id"]; ok {
+		summaryFields["artifact_public_id"] = id
+	}
+	summary, _ := json.Marshal(summaryFields)
 	finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	persistErr := r.repo.Transition(finishCtx, input.UserID, spec.OperationID, revision+2, operation.Running, status, spec.Binding(), string(summary))
 	if err := errors.Join(execErr, persistErr); err != nil {
 		return "", err
 	}
-	return marshalProjectToolResult(map[string]any{"operation_id": spec.OperationID, "exit_code": parsed.ExitCode, "stdout": parsed.Stdout, "stderr": parsed.Stderr, "timeout": parsed.Timeout, "output_limit": parsed.OutputLimit, "snapshot_hash": snapshotHash, "persistent_changes": false})
+	return marshalProjectToolResult(map[string]any{"operation_id": spec.OperationID, "exit_code": parsed.ExitCode, "stdout": parsed.Stdout, "stderr": parsed.Stderr, "timeout": parsed.Timeout, "output_limit": parsed.OutputLimit, "snapshot_hash": snapshotHash, "persistent_changes": false, "export": exportInfo})
 }

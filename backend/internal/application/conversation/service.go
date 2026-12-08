@@ -137,14 +137,17 @@ type Service struct {
 	agentRuntime          *agentCommandRuntime
 	screenshotRuntime     *agentCommandRuntime
 	projectBrowserRuntime *agentCommandRuntime
-	cfg                   *config.Runtime
-	repo                  repository.ConversationRepository
-	cache                 repository.UserSettingCacheRepository
-	routeResolver         routeResolver
-	memoryRecorder        memoryRecorder
-	mcpRepo               mcpToolResolver
-	llmClient             llmGateway
-	mediaDownloader       generatedMediaDownloader
+	// artifactSvc 提交命令导出的固定版本产物，并为浏览器提供产物读取；未注入时不注册相关能力。
+	artifactSvc     artifactService
+	agentSteps      repository.AgentStepRepository
+	cfg             *config.Runtime
+	repo            repository.ConversationRepository
+	cache           repository.UserSettingCacheRepository
+	routeResolver   routeResolver
+	memoryRecorder  memoryRecorder
+	mcpRepo         mcpToolResolver
+	llmClient       llmGateway
+	mediaDownloader generatedMediaDownloader
 	// untrustedMediaDownloader 下载用户自带 Key 端点返回的制品：始终只允许公网目标，端点不放宽出站策略。
 	untrustedMediaDownloader generatedMediaDownloader
 	mcpClient                mcpToolCaller

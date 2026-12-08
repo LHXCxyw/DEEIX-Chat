@@ -63,6 +63,8 @@ DEEIX Chat 是一款开源可部署的 AI 平台，面向需要长期、稳定�
 - **项目即工作区**：项目对话绑定真实文件工作区，Agent 通过专属工具创建、读取、搜索、片段修改、删除与归档打包，不在对话里堆代码，产物以文件卡片交付。
 - **IDE 式资源管理器与代码编辑**：文件树、多选操作、右键菜单、ZIP 导入导出、路径感知拖放；打开的文件以标签页与 CodeMirror 编辑，并按轮次展示合并后的 Diff。
 - **隔离执行环境**：一次性、断网的 Docker 任务运行工作区命令与 Playwright Chromium 项目浏览器，支持受控点击 / 填写 / 按键 / 等待、DOM 摘要与截图附件，并强制资源限额与失败关闭的就绪检查。
+- **显式产物与条件发布**：命令可声明导出路径，服务端在容器销毁前复制并校验（普通文件、大小上限、SHA-256、拒绝符号链接），提交为不可变产物；产物支持鉴权下载、供项目浏览器按 `artifact_id` 验证，并经用户审批后按“源快照未变 + 目标版本匹配”条件写回工作区，冲突时保留产物。
+- **中断续跑**：命令导出、浏览器验证与产物发布等已确认步骤持久化；`workspace_continuation_context` 可读取最近运行步骤并比对当时与当前的工作区版本，人工续跑前先确认版本、重验受影响步骤。
 - **三级权限**：手动审批、自动审批、完全访问；客户端只提交模式，服务端统一归一化为可编辑文件与执行代码，仅审批方式不同。
 - **回退与交付**：消息回退会连带恢复工作区文件快照；非项目会话的产物也能通过限时签名链接逐文件下载或打包 ZIP。
 - **长任务可靠性**：生成槽位排队与回收、媒体产物重查与重试，减少生成成功但结果丢失的情况。
@@ -277,18 +279,22 @@ NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8080
 
 ### Docker 部署
 
-Docker 部署只有一个入口：仓库根目录的 [`docker-compose.yml`](./docker-compose.yml) 会用当前源码构建应用、命令 runner 和项目浏览器镜像，并启动常驻服务。无需复制配置、overlay 或手填镜像 digest：
+Docker 部署只有运行入口 [`docker-compose.yml`](./docker-compose.yml)；执行器镜像由 [`docker-compose.agent-build.yml`](./docker-compose.agent-build.yml) 单独构建，不参与运行。无需复制配置、overlay 或手填镜像 digest：
 
 ```bash
-# 构建应用镜像与两个 agent 镜像（agent 服务属于 build-only profile，只构建不创建容器）
-docker compose -f docker-compose.yml --profile build-only build
+# 构建应用镜像
+docker compose -f docker-compose.yml build
+# 构建两个执行器镜像（只产出镜像，不创建容器）
+docker compose -f docker-compose.agent-build.yml build
 # 仅首次安装或需要重建配置时执行一次初始化；run --rm 结束后容器自动删除
 docker compose -f docker-compose.yml run --rm config-init
 # 启动常驻服务
 docker compose -f docker-compose.yml up -d
 ```
 
-首次安装由一次性 `config-init` 生成根 `config.yaml`、数据库密码和 JWT/加密密钥；已有配置与 secret 不覆盖。`up -d` 只创建 `app`、`postgres`、`redis` 三个常驻容器：`agent-command` 与 `agent-browser` 只用于构建镜像，`config-init` 只在显式执行初始化命令时运行，不会留下停止的一次性容器。已初始化过的部署更新时只需重新 build 后 `up -d`。
+首次安装由一次性 `config-init` 生成根 `config.yaml`、数据库密码和 JWT/加密密钥；已有配置与 secret 不覆盖。`up -d` 只创建 `app`、`postgres`、`redis` 三个常驻容器：执行器镜像由独立构建文件产出，不会出现在运行项目的服务列表里，`config-init` 只在显式执行初始化命令时运行。已初始化过的部署更新时只需重新 build 后 `up -d`；执行器镜像重建后需 `up -d --force-recreate app`。镜像被清理时的恢复方式见 [deploy/README.md](deploy/README.md)。
+
+执行器镜像空闲时没有容器引用，容易被无过滤的 `docker image prune -a` 删除。除了给镜像打 `io.deeix.agent.keep` 标签并按标签过滤清理，还可以在宿主侧周期执行 `bash deploy/ensure-agent-images.sh`：镜像缺失或 app 固化的 ID 过期时自动重建并重建 app 容器，详见部署说明。
 
 | 项目 | 取值 |
 | --- | --- |
@@ -557,6 +563,8 @@ Web、App 与桌面端的登录、注册和账号身份绑定都走这一个回�
 - [进阶指南](https://deeix.com/zh/docs/deeix-chat/advanced-capabilities-passthrough-tools)
 - 后端说明：[backend/README.md](./backend/README.md)
 - Agent 设计决策：[agent-design-decisions.md](./docs/agent-design-decisions.md)
+- Agent 架构目标与进度：[ADR 0011](./docs/adr/0011-agent-project-development-loop.md)
+- Agent 执行镜像与运维：[agent-runtime-images.md](./docs/agent-runtime-images.md)
 - API 文档索引：[backend/docs/README.md](./backend/docs/README.md)
 - 前端说明：[apps/web/README.md](./apps/web/README.md)
 - API 契约包：[packages/api-contract/README.md](./packages/api-contract/README.md)

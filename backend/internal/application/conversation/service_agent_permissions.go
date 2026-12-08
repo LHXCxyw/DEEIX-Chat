@@ -125,6 +125,8 @@ func (s *Service) prepareAgentFileRuntime(ctx context.Context, input SendMessage
 	s.addAgentCommandTool(&runtime, input.AgentPermissions)
 	s.addScreenshotTool(&runtime, input.AgentPermissions)
 	s.addProjectBrowserTool(&runtime, input.AgentPermissions)
+	s.addArtifactPublishTool(&runtime, input.AgentPermissions)
+	s.addContinuationContextTool(&runtime)
 	workspace, err := s.agentToolWorkspace(ctx, ExecuteToolInput{UserID: input.UserID, ConversationID: input.ConversationID, ProjectPublicID: input.ProjectPublicID}, input.AgentPermissions.EditFiles)
 	if errors.Is(err, repository.ErrNotFound) {
 		return runtime.withAgentFilePermissions(input.AgentPermissions, input.ProjectPublicID != ""), 0, nil
